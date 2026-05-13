@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DensityMedium
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +33,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -53,6 +57,7 @@ import com.codex.musicprototype.ui.theme.Zinc950
 fun PlaylistDetailPage(
     playlist: Playlist,
     darkTheme: Boolean,
+    currentPlayingSong: Song?,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onPlaySong: (Song) -> Unit,
@@ -62,6 +67,8 @@ fun PlaylistDetailPage(
     var keyword by rememberSaveable(playlist.id) { mutableStateOf("") }
     var selectionMode by rememberSaveable(playlist.id) { mutableStateOf(false) }
     var selectedSongKeys by rememberSaveable(playlist.id) { mutableStateOf(setOf<String>()) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val filteredSongs = remember(keyword, playlist) {
         playlist.songs.filter {
             keyword.isBlank() || it.title.contains(keyword, ignoreCase = true) || it.artist.contains(keyword, ignoreCase = true)
@@ -139,6 +146,26 @@ fun PlaylistDetailPage(
             }
             IconButton(
                 onClick = {
+                    val currentIndex = filteredSongs.indexOfFirst { song ->
+                        currentPlayingSong?.let { song.isSameMedia(it) } == true
+                    }
+                    if (currentIndex >= 0) {
+                        scope.launch {
+                            listState.animateScrollToItem(currentIndex)
+                        }
+                    }
+                },
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MyLocation,
+                    contentDescription = "定位当前播放",
+                    tint = if (darkTheme) Emerald400 else Pink500,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            IconButton(
+                onClick = {
                     selectionMode = !selectionMode
                     if (!selectionMode) {
                         selectedSongKeys = emptySet()
@@ -187,14 +214,15 @@ fun PlaylistDetailPage(
             Spacer(modifier = Modifier.height(8.dp))
         }
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            itemsIndexed(filteredSongs, key = { _, song -> song.id }) { index, song ->
+            items(filteredSongs, key = { song -> song.id }) { song ->
                 PlaylistSongRow(
-                    index = index + 1,
                     song = song,
                     darkTheme = darkTheme,
+                    isCurrentPlaying = currentPlayingSong?.let { song.isSameMedia(it) } == true,
                     selected = selectedSongKeys.contains(song.stableKey),
                     selectionMode = selectionMode,
                     onToggleSelect = {

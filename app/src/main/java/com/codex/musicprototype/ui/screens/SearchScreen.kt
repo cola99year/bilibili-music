@@ -11,12 +11,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
+import com.codex.musicprototype.ui.theme.Emerald400
+import com.codex.musicprototype.ui.theme.Pink500
 
 @Composable
 fun SearchPage(
@@ -25,19 +36,42 @@ fun SearchPage(
     darkTheme: Boolean,
     onKeywordChange: (String) -> Unit,
     onSearch: () -> Unit,
+    onLoadMore: () -> Unit,
     onToggleFavorite: (Int) -> Unit,
     onPlaySong: (Song) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val footerVisibleTrigger by remember(searchState.hasMore, searchState.isLoading, searchState.isLoadingMore, searchState.results.size) {
+        derivedStateOf {
+            val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val lastSongIndex = searchState.results.lastIndex
+            searchState.hasMore &&
+                !searchState.isLoading &&
+                !searchState.isLoadingMore &&
+                searchState.results.isNotEmpty() &&
+                lastSongIndex >= 0 &&
+                lastVisibleIndex >= lastSongIndex
+        }
+    }
+
+    LaunchedEffect(footerVisibleTrigger) {
+        if (footerVisibleTrigger) {
+            onLoadMore()
+        }
+    }
+
     GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp)
         ) {
             Spacer(modifier = Modifier.height(14.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -46,7 +80,10 @@ fun SearchPage(
                     placeholder = "搜索歌曲",
                     darkTheme = darkTheme,
                     onValueChange = onKeywordChange,
-                    onSearch = onSearch,
+                    onSearch = {
+                        keyboardController?.hide()
+                        onSearch()
+                    },
                     onClear = { onKeywordChange("") },
                     modifier = Modifier.weight(1f)
                 )
@@ -55,13 +92,17 @@ fun SearchPage(
                     darkTheme = darkTheme,
                     icon = Icons.Default.Search,
                     compact = true,
-                    onClick = onSearch
+                    onClick = {
+                        keyboardController?.hide()
+                        onSearch()
+                    }
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.Top
             ) {
                 if (searchState.isLoading) {
                 } else if (searchState.results.isEmpty()) {
@@ -74,6 +115,26 @@ fun SearchPage(
                             onClick = { onPlaySong(song) },
                             onToggleFavorite = { onToggleFavorite(song.id) }
                         )
+                    }
+                    if (searchState.hasMore || searchState.isLoadingMore) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                if (searchState.isLoadingMore) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "继续下拉底部加载更多",
+                                        tint = if (darkTheme) Emerald400 else Pink500
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 item { Spacer(modifier = Modifier.height(12.dp)) }

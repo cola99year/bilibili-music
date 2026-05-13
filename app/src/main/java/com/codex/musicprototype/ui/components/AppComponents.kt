@@ -286,59 +286,70 @@ fun SongRow(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
-    Card(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (darkTheme) Zinc800 else Color.White
-        )
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SongArtwork(
-                coverUrl = song.coverUrl,
-                darkTheme = darkTheme,
-                modifier = Modifier.size(46.dp),
-                shape = RoundedCornerShape(percent = 9),
-                iconSize = 22.dp
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = song.title, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${song.artist} · ${song.album}",
-                    fontSize = 12.sp,
-                    color = if (darkTheme) Zinc400 else Zinc500
-                )
-            }
-            IconButton(onClick = onToggleFavorite) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "收藏",
-                    tint = if (isFavorite) Pink500 else Zinc400
-                )
-            }
+        SongArtwork(
+            coverUrl = song.coverUrl,
+            darkTheme = darkTheme,
+            modifier = Modifier.size(40.dp),
+            shape = RoundedCornerShape(percent = 9),
+            iconSize = 20.dp
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = formatTime(song.durationSeconds),
-                fontSize = 12.sp,
-                color = Zinc400
+                text = song.title,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = song.artist,
+                    fontSize = 12.sp,
+                    color = if (darkTheme) Zinc400 else Zinc500,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = formatTime(song.durationSeconds),
+                    fontSize = 12.sp,
+                    color = Zinc400
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        IconButton(
+            onClick = onToggleFavorite,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = "收藏",
+                tint = if (isFavorite) Pink500 else Zinc400,
+                modifier = Modifier.size(22.dp)
             )
         }
     }
+    HorizontalDivider(color = if (darkTheme) Color.White.copy(alpha = 0.05f) else Pink100, thickness = 1.dp)
 }
 
 @Composable
 fun PlaylistSongRow(
-    index: Int,
     song: Song,
     darkTheme: Boolean,
+    isCurrentPlaying: Boolean = false,
     selected: Boolean = false,
     selectionMode: Boolean = false,
     onToggleSelect: () -> Unit = {},
@@ -349,16 +360,9 @@ fun PlaylistSongRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = index.toString(),
-            modifier = Modifier.width(24.dp),
-            color = Zinc400,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.width(12.dp))
         SongArtwork(
             coverUrl = song.coverUrl,
             darkTheme = darkTheme,
@@ -370,6 +374,7 @@ fun PlaylistSongRow(
         PlaylistSongMeta(
             song = song,
             darkTheme = darkTheme,
+            isCurrentPlaying = isCurrentPlaying,
             modifier = Modifier.weight(1f)
         )
         if (!selectionMode) {
@@ -409,12 +414,18 @@ fun PlaylistSongRow(
 private fun PlaylistSongMeta(
     song: Song,
     darkTheme: Boolean,
+    isCurrentPlaying: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
         Text(
             text = song.title,
             fontWeight = FontWeight.Medium,
+            color = if (isCurrentPlaying) {
+                if (darkTheme) Emerald400 else Pink500
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
             maxLines = 1,
             modifier = Modifier.fillMaxWidth(),
             overflow = TextOverflow.Ellipsis

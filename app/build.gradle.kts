@@ -9,8 +9,9 @@ plugins {
 }
 
 val buildDateTime = LocalDateTime.now(ZoneId.of("Asia/Shanghai"))
-val versionCodeFromDate = buildDateTime.format(DateTimeFormatter.ofPattern("yyyyMMddHH")).toInt()
-val versionNameFromDate = buildDateTime.format(DateTimeFormatter.ofPattern("yyyy.MM.dd"))
+val minutesSinceYearStart = ((buildDateTime.dayOfYear - 1) * 24 * 60) + (buildDateTime.hour * 60) + buildDateTime.minute
+val versionCodeFromDate = (buildDateTime.year % 100) * 1_000_000 + minutesSinceYearStart
+val versionNameFromDate = buildDateTime.format(DateTimeFormatter.ofPattern("yyyy.MM.dd.HHmm"))
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("keystore.properties")

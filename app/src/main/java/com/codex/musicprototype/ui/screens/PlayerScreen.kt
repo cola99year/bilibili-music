@@ -12,17 +12,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -56,6 +58,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +80,28 @@ import com.codex.musicprototype.ui.theme.Zinc900
 import com.codex.musicprototype.ui.theme.Zinc950
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+
+private val CollapseArrowIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "CollapseArrow",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.Transparent),
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 2.8f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(5f, 8f)
+            lineTo(12f, 15f)
+            lineTo(19f, 8f)
+        }
+    }.build()
+}
 
 @Composable
 fun PlayerPage(
@@ -143,7 +173,7 @@ fun PlayerPage(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    Icon(CollapseArrowIcon, contentDescription = "收起播放器")
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(onClick = onOpenSource) {
@@ -321,22 +351,14 @@ fun FavoritePlaylistDialog(
         onDismissRequest = onDismiss,
         containerColor = if (darkTheme) Zinc900 else Color(0xFFFFFBFE)
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 520.dp)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "管理 B 站收藏夹",
-                fontWeight = FontWeight.SemiBold,
-                style = MaterialTheme.typography.titleLarge
-            )
-            Text(
-                text = "点击某个收藏夹即可收藏或移除《${song.title}》",
-                color = if (darkTheme) Zinc400 else com.codex.musicprototype.ui.theme.Zinc500
-            )
-            playlists.forEach { playlist ->
+            items(playlists, key = { it.id }) { playlist ->
                 val isCollected = playlist.songs.any { it.isSameMedia(song) }
                 Card(
                     modifier = Modifier
@@ -381,7 +403,7 @@ fun FavoritePlaylistDialog(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(18.dp))
+            item { Spacer(modifier = Modifier.height(18.dp)) }
         }
     }
 }

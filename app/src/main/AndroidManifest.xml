@@ -15,6 +15,7 @@
         android:theme="@style/Theme.MusicPrototype">
         <activity
             android:name=".MainActivity"
+            android:configChanges="uiMode|screenSize|screenLayout|orientation"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

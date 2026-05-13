@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +60,7 @@ fun MyPage(
     onStartWebLogin: () -> Unit,
     onSyncWebLogin: () -> Unit,
     onCloseWebLogin: () -> Unit,
+    onSyncFavorites: () -> Unit,
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit,
     onHidePlaylist: (Int) -> Unit,
@@ -78,6 +80,15 @@ fun MyPage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
+                if (loginState.userName != null) {
+                    IconButton(onClick = onSyncFavorites) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "同步收藏夹",
+                            tint = if (darkTheme) Emerald400 else Pink500
+                        )
+                    }
+                }
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         imageVector = Icons.Default.Settings,

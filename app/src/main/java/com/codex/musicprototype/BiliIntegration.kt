@@ -29,6 +29,11 @@ data class BiliUserProfile(
     val avatarUrl: String? = null
 )
 
+data class BiliSearchPageResult(
+    val songs: List<Song>,
+    val rawCount: Int
+)
+
 data class BiliSession(
     val sessData: String,
     val biliJct: String?,
@@ -156,14 +161,17 @@ object BiliIntegration {
         )
     }
 
-    suspend fun searchSongs(keyword: String): List<Song> = withContext(Dispatchers.IO) {
+    suspend fun searchSongs(
+        keyword: String,
+        page: Int = 1
+    ): BiliSearchPageResult = withContext(Dispatchers.IO) {
         val encodedKeyword = URLEncoder.encode(keyword, "UTF-8")
         val signedUrl = buildWbiSignedUrl(
             path = "/x/web-interface/wbi/search/type",
             params = linkedMapOf(
                 "search_type" to "video",
                 "keyword" to keyword,
-                "page" to "1"
+                "page" to page.toString()
             )
         )
         val response = retryJson(
@@ -176,7 +184,7 @@ object BiliIntegration {
             )
         }
         val result = requireData(response).optJSONArray("result") ?: JSONArray()
-        buildList {
+        val songs = buildList {
             for (index in 0 until result.length()) {
                 val item = result.optJSONObject(index) ?: continue
                 val bvid = item.optString("bvid")
@@ -203,6 +211,10 @@ object BiliIntegration {
                 )
             }
         }
+        BiliSearchPageResult(
+            songs = songs,
+            rawCount = result.length()
+        )
     }
 
     suspend fun generateQrLogin(): BiliQrLoginPayload = withContext(Dispatchers.IO) {
@@ -271,17 +283,15 @@ object BiliIntegration {
                 val title = folder.optString("title").ifBlank { "B站收藏夹" }
                 val totalCount = folder.optInt("media_count").takeIf { it >= 0 } ?: 0
                 val songs = loadFavoriteFolderSongs(mediaId)
-                if (songs.isNotEmpty() || totalCount > 0) {
-                    add(
-                        Playlist(
-                            id = safeNegativeId(mediaId),
-                            name = title,
-                            songs = songs,
-                            remoteMediaId = mediaId,
-                            totalCount = totalCount.coerceAtLeast(songs.size)
-                        )
+                add(
+                    Playlist(
+                        id = safeNegativeId(mediaId),
+                        name = title,
+                        songs = songs,
+                        remoteMediaId = mediaId,
+                        totalCount = totalCount.coerceAtLeast(songs.size)
                     )
-                }
+                )
             }
         }
     }
@@ -325,12 +335,23 @@ object BiliIntegration {
     }
 
     private fun loadFavoriteFolderSongs(mediaId: Long): List<Song> {
-        val resourceResponse = getJson(
-            url = "https://api.bilibili.com/x/v3/fav/resource/list?media_id=$mediaId&pn=1&ps=20&keyword=&order=mtime&type=0&tid=0&platform=web",
-            referer = "https://space.bilibili.com/favlist?fid=$mediaId"
-        )
-        val medias = requireData(resourceResponse).optJSONArray("medias") ?: JSONArray()
-        return buildList {
+        val pageSize = 20
+        val songs = mutableListOf<Song>()
+        var page = 1
+        var expectedTotal: Int? = null
+
+        while (true) {
+            val resourceResponse = getJson(
+                url = "https://api.bilibili.com/x/v3/fav/resource/list?media_id=$mediaId&pn=$page&ps=$pageSize&keyword=&order=mtime&type=0&tid=0&platform=web",
+                referer = "https://space.bilibili.com/favlist?fid=$mediaId"
+            )
+            val data = requireData(resourceResponse)
+            if (expectedTotal == null) {
+                expectedTotal = data.optJSONObject("info")?.optInt("media_count")?.takeIf { it >= 0 }
+            }
+            val medias = data.optJSONArray("medias") ?: JSONArray()
+            if (medias.length() == 0) break
+
             for (index in 0 until medias.length()) {
                 val media = medias.optJSONObject(index) ?: continue
                 val songIdSeed = media.optLong("id").takeIf { it != 0L } ?: media.optLong("bv_id")
@@ -340,23 +361,28 @@ object BiliIntegration {
                 if (bvid.isBlank()) continue
                 val artist = media.optJSONObject("upper")?.optString("name").orEmpty().ifBlank { "B站UP主" }
                 val duration = media.optInt("duration").takeIf { it > 0 } ?: 180
-                add(
-                    Song(
-                        id = safeNegativeId(songIdSeed + mediaId + index),
-                        title = title,
-                        artist = artist,
-                        album = "B站收藏夹",
-                        durationSeconds = duration,
-                        streamInfo = BiliStreamInfo(
-                            bvid = bvid,
-                            cid = null
-                        ),
-                        coverUrl = normalizeCover(media.optString("cover")),
-                        sourceUrl = "https://www.bilibili.com/video/$bvid"
-                    )
+                songs += Song(
+                    id = safeNegativeId(songIdSeed + mediaId + songs.size),
+                    title = title,
+                    artist = artist,
+                    album = "B站收藏夹",
+                    durationSeconds = duration,
+                    streamInfo = BiliStreamInfo(
+                        bvid = bvid,
+                        cid = null
+                    ),
+                    coverUrl = normalizeCover(media.optString("cover")),
+                    sourceUrl = "https://www.bilibili.com/video/$bvid"
                 )
             }
+
+            val loadedAllByCount = expectedTotal?.let { songs.size >= it } == true
+            val reachedLastPage = medias.length() < pageSize
+            if (loadedAllByCount || reachedLastPage) break
+            page += 1
         }
+
+        return songs
     }
 
     suspend fun resolvePlayableSource(

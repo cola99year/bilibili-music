@@ -36,6 +36,11 @@ data class SearchUiState(
     val keyword: String = "",
     val results: List<Song> = emptyList(),
     val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = false,
+    val currentPage: Int = 0,
+    val lastSearchedKeyword: String = "",
+    val lastRawResultCount: Int = 0,
     val message: String = DefaultSearchMessage
 )
 
