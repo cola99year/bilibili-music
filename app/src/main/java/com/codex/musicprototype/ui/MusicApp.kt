@@ -1,5 +1,6 @@
 package com.codex.musicprototype
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFocusRequest
@@ -7,14 +8,22 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.view.WindowManager
 import android.webkit.CookieManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.wrapContentSize
@@ -22,11 +31,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -37,11 +47,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -52,15 +68,33 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.codex.musicprototype.ui.theme.MusicPrototypeTheme
+import com.codex.musicprototype.ui.theme.Zinc900
+import com.codex.musicprototype.ui.theme.Zinc950
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+private data class TransitionUnderlay(
+    val route: String,
+    val playlistId: Int? = null
+)
+
 @Composable
-fun MusicApp() {
+fun MusicApp(
+    activity: Activity? = null
+) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val preferences = remember { context.getSharedPreferences("bili_session_cache", Context.MODE_PRIVATE) }
     var themeMode by rememberSaveable {
         mutableStateOf(
@@ -79,7 +113,32 @@ fun MusicApp() {
     var allowAudioMixing by rememberSaveable {
         mutableStateOf(preferences.getBoolean("allow_audio_mixing", false))
     }
+    var keepPlayerScreenOn by rememberSaveable {
+        mutableStateOf(preferences.getBoolean("keep_player_screen_on", false))
+    }
+    var artworkCacheLimit by rememberSaveable {
+        mutableStateOf(
+            ArtworkCacheLimit.fromStored(
+                preferences.getString("artwork_cache_limit", ArtworkCacheLimit.MEDIUM.name)
+            )
+        )
+    }
+    var cacheSettingsState by remember {
+        mutableStateOf(
+            CacheSettingsUiState(selectedLimit = artworkCacheLimit)
+        )
+    }
     val playlists = remember { mutableStateListOf<Playlist>() }
+    val playlistOrderIds = remember {
+        mutableStateListOf<Int>().apply {
+            addAll(
+                preferences.getString("playlist_order_ids", "")
+                    ?.split(",")
+                    ?.mapNotNull { it.toIntOrNull() }
+                    .orEmpty()
+            )
+        }
+    }
     val hiddenPlaylistIds = remember {
         mutableStateListOf<Int>().apply {
             addAll(
@@ -100,14 +159,21 @@ fun MusicApp() {
     var favoritePickerState by remember { mutableStateOf<FavoritePickerState?>(null) }
     var currentSongSnapshot by remember { mutableStateOf<Song?>(null) }
     var playbackQueue by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var playbackHistory by remember { mutableStateOf<List<Song>>(emptyList()) }
     var queuedNextSong by remember { mutableStateOf<Song?>(null) }
     var modeHintText by remember { mutableStateOf<String?>(null) }
     var modeHintVersion by remember { mutableIntStateOf(0) }
     var logoutConfirmVisible by remember { mutableStateOf(false) }
     var syncFavoritesConfirmVisible by remember { mutableStateOf(false) }
+    var clearCacheConfirmVisible by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var isResolvedPlayerPrepared by remember { mutableStateOf(false) }
     var shouldResumeAfterFocusLoss by remember { mutableStateOf(false) }
+    var resumePositionMs by remember { mutableStateOf<Long?>(null) }
+    var playbackRequestToken by remember { mutableIntStateOf(0) }
+    var playerOpenNonce by remember { mutableIntStateOf(0) }
+    var playerOpenInProgress by remember { mutableStateOf(false) }
+    var transitionUnderlay by remember { mutableStateOf<TransitionUnderlay?>(null) }
     var handlePlaybackCompletion: (() -> Unit)? = null
     val audioManager = remember {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -130,6 +196,7 @@ fun MusicApp() {
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     if (isPlaying) {
                         shouldResumeAfterFocusLoss = true
+                        resumePositionMs = runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
                         runCatching { mediaPlayer.pause() }
                         isPlaying = false
                     }
@@ -159,15 +226,68 @@ fun MusicApp() {
         }
     }
 
+    fun persistPlaylistOrder() {
+        preferences.edit()
+            .putString(
+                "playlist_order_ids",
+                playlistOrderIds.joinToString(",")
+            )
+            .apply()
+    }
+
+    fun applyImportedPlaylistOrder(importedPlaylists: List<Playlist>): List<Playlist> {
+        if (playlistOrderIds.isEmpty()) return importedPlaylists
+        val importedById = importedPlaylists.associateBy { it.id }
+        val ordered = playlistOrderIds.mapNotNull(importedById::get)
+        return ordered + importedPlaylists.filterNot { playlist -> playlistOrderIds.contains(playlist.id) }
+    }
+
     fun replaceImportedPlaylists(importedPlaylists: List<Playlist>) {
         playlists.removeAll { true }
-        playlists.addAll(importedPlaylists)
+        val orderedImported = applyImportedPlaylistOrder(importedPlaylists)
+        playlists.addAll(orderedImported)
+        playlistOrderIds.clear()
+        playlistOrderIds.addAll(orderedImported.map { it.id })
+        persistPlaylistOrder()
     }
 
     fun refreshImportedPlaylists(importedPlaylists: List<Playlist>) {
         val localOnlyPlaylists = playlists.filter { it.remoteMediaId == null }
         playlists.removeAll { true }
+        val orderedImported = applyImportedPlaylistOrder(importedPlaylists)
+        playlists.addAll(orderedImported + localOnlyPlaylists)
+        playlistOrderIds.clear()
+        playlistOrderIds.addAll(orderedImported.map { it.id })
+        persistPlaylistOrder()
+    }
+
+    fun moveImportedPlaylist(fromPlaylistId: Int, toPlaylistId: Int) {
+        val importedPlaylists = playlists.filter { it.remoteMediaId != null }.toMutableList()
+        val fromIndex = importedPlaylists.indexOfFirst { it.id == fromPlaylistId }
+        val toIndex = importedPlaylists.indexOfFirst { it.id == toPlaylistId }
+        if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex) return
+        val moved = importedPlaylists.removeAt(fromIndex)
+        importedPlaylists.add(toIndex, moved)
+        val localOnlyPlaylists = playlists.filter { it.remoteMediaId == null }
+        playlists.removeAll { true }
         playlists.addAll(importedPlaylists + localOnlyPlaylists)
+        playlistOrderIds.clear()
+        playlistOrderIds.addAll(importedPlaylists.map { it.id })
+        persistPlaylistOrder()
+    }
+
+    fun setImportedPlaylistOrder(orderedIds: List<Int>) {
+        val importedPlaylists = playlists.filter { it.remoteMediaId != null }
+        if (importedPlaylists.isEmpty()) return
+        val importedById = importedPlaylists.associateBy { it.id }
+        val reordered = orderedIds.mapNotNull(importedById::get) +
+            importedPlaylists.filterNot { orderedIds.contains(it.id) }
+        val localOnlyPlaylists = playlists.filter { it.remoteMediaId == null }
+        playlists.removeAll { true }
+        playlists.addAll(reordered + localOnlyPlaylists)
+        playlistOrderIds.clear()
+        playlistOrderIds.addAll(reordered.map { it.id })
+        persistPlaylistOrder()
     }
 
     fun persistHiddenPlaylists() {
@@ -179,6 +299,20 @@ fun MusicApp() {
     fun updateThemeMode(mode: ThemeMode) {
         themeMode = mode
         preferences.edit().putString("theme_mode", mode.name).apply()
+    }
+
+    fun updateKeepPlayerScreenOn(enabled: Boolean) {
+        keepPlayerScreenOn = enabled
+        preferences.edit().putBoolean("keep_player_screen_on", enabled).apply()
+    }
+
+    fun updateArtworkCacheLimit(limit: ArtworkCacheLimit) {
+        artworkCacheLimit = limit
+        cacheSettingsState = cacheSettingsState.copy(selectedLimit = limit)
+        preferences.edit().putString("artwork_cache_limit", limit.name).apply()
+        playbackState = PlaybackUiState(message = "已将封面缓存上限设为 ${limit.label}")
+        modeHintText = "已将封面缓存上限设为 ${limit.label}"
+        modeHintVersion += 1
     }
 
     fun requestPlaybackAudioFocus(): Boolean {
@@ -245,25 +379,282 @@ fun MusicApp() {
     val currentSong = allPlayableSongs.firstOrNull { it.id == currentSongId }
         ?: currentSongSnapshot?.takeIf { it.id == currentSongId }
     val activePlayerSong = currentSong ?: currentSongSnapshot
+    var miniPlayerArtworkRotationDegrees by remember { mutableFloatStateOf(0f) }
     val latestActivePlayerSong by rememberUpdatedState(activePlayerSong)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestCurrentSongSnapshot by rememberUpdatedState(currentSongSnapshot)
+    val latestProgress by rememberUpdatedState(progress)
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val isPlayerRoute = currentRoute == RootScreen.Player.route
+    val currentPlaylistRouteId = backStackEntry?.arguments?.getInt("id")
+    fun String?.isPlayerDestination(): Boolean = this?.startsWith("player") == true
+    fun String?.isSettingsDestination(): Boolean = this?.startsWith("settings") == true
+    fun String?.isPlaylistDestination(): Boolean = this?.startsWith("playlist") == true
+    fun String?.shouldKeepUnderlyingScreenStill(): Boolean =
+        isPlayerDestination() || isSettingsDestination() || isPlaylistDestination()
+    val isPlayerRoute = currentRoute.isPlayerDestination()
+    fun currentTransitionUnderlay(): TransitionUnderlay? = when {
+        currentRoute == null -> null
+        currentRoute.isPlaylistDestination() -> TransitionUnderlay(
+            route = currentRoute,
+            playlistId = currentPlaylistRouteId
+        )
+        else -> TransitionUnderlay(route = currentRoute)
+    }
+    val transitionUnderlayVisible = transitionUnderlay != null &&
+        (currentRoute.isSettingsDestination() || currentRoute.isPlayerDestination())
+    val navHostBackgroundColor = if (currentRoute.isPlaylistDestination()) {
+        if (darkTheme) Zinc950 else Color.White
+    } else {
+        MaterialTheme.colorScheme.background
+    }
+    val windowBackgroundColor = if (darkTheme) Zinc950 else MaterialTheme.colorScheme.background
     val tabs = remember { appTabs() }
+    val artworkImageLoader = remember(artworkCacheLimit) {
+        ArtworkImageLoaderProvider.obtain(context, artworkCacheLimit)
+    }
+    val density = LocalDensity.current
+    val bottomInset = with(density) {
+        WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).getBottom(this).toDp()
+    }
+    val bottomChromeHiddenOffsetPx = with(density) { 220.dp.toPx() }
+    val bottomChromeRevealDelayMs = 290L
+    val bottomChromeRevealDurationMs = 180
+    val bottomTabsHeight = 44.dp + bottomInset
+    val miniPlayerSoloReservedHeight = 72.dp + bottomInset
+    val miniPlayerStackReservedHeight = 66.dp
+    val tabsVisible = !isPlayerRoute &&
+        !currentRoute.isPlaylistDestination() &&
+        currentRoute?.startsWith("settings") != true
+    val miniPlayerVisible = !isPlayerRoute &&
+        currentRoute?.startsWith("settings") != true &&
+        currentSong != null
+    val bottomChromeVisible = tabsVisible || miniPlayerVisible
+    var bottomChromeReady by remember { mutableStateOf(!isPlayerRoute && bottomChromeVisible) }
+    var bottomChromeDisplayed by remember { mutableStateOf(bottomChromeVisible) }
+    var displayedTabsVisible by remember { mutableStateOf(tabsVisible) }
+    var displayedMiniPlayerVisible by remember { mutableStateOf(miniPlayerVisible) }
+    var displayedMiniPlayerSong by remember { mutableStateOf(currentSong) }
+    var previousIsPlayerRoute by remember { mutableStateOf(isPlayerRoute) }
+    val bottomChromeOffsetPx = remember { Animatable(0f) }
+    val bottomChromeAlpha = remember { Animatable(1f) }
+    var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
+    val pageBottomContentPadding = when {
+        tabsVisible && miniPlayerVisible && bottomChromeReady && !isPlayerRoute ->
+            bottomTabsHeight + miniPlayerStackReservedHeight
+        tabsVisible && bottomChromeReady && !isPlayerRoute -> bottomTabsHeight
+        miniPlayerVisible && bottomChromeReady && !isPlayerRoute -> miniPlayerSoloReservedHeight
+        else -> 0.dp
+    }
+    val underlayBottomContentPadding = when {
+        transitionUnderlay?.route.isPlaylistDestination() == true ->
+            if (currentSong != null) miniPlayerSoloReservedHeight else 0.dp
+        transitionUnderlay?.route == RootScreen.Search.route ||
+            transitionUnderlay?.route == RootScreen.My.route ->
+            if (currentSong != null) {
+                bottomTabsHeight + miniPlayerStackReservedHeight
+            } else {
+                bottomTabsHeight
+            }
+        else -> 0.dp
+    }
+    val shouldDelayBottomChromeHide =
+        currentRoute.isSettingsDestination() || currentRoute.isPlaylistDestination()
+
+    LaunchedEffect(activePlayerSong?.stableKey) {
+        miniPlayerArtworkRotationDegrees = 0f
+    }
+
+    LaunchedEffect(activePlayerSong?.stableKey, isPlaying) {
+        if (activePlayerSong == null || !isPlaying) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val deltaSeconds = (frameNanos - lastFrameNanos) / 1_000_000_000f
+                    miniPlayerArtworkRotationDegrees =
+                        (miniPlayerArtworkRotationDegrees + deltaSeconds * 12f) % 360f
+                }
+                lastFrameNanos = frameNanos
+            }
+        }
+    }
+
+    LaunchedEffect(
+        isPlayerRoute,
+        currentRoute,
+        bottomChromeVisible,
+        tabsVisible,
+        miniPlayerVisible,
+        currentSong?.stableKey
+    ) {
+        if (!bottomChromeVisible) {
+            if (shouldDelayBottomChromeHide && bottomChromeDisplayed) {
+                bottomChromeAlpha.stop()
+                bottomChromeAlpha.snapTo(1f)
+                bottomChromeAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 180)
+                )
+                bottomChromeDisplayed = false
+                displayedTabsVisible = false
+                displayedMiniPlayerVisible = false
+                displayedMiniPlayerSong = null
+                bottomChromeAlpha.snapTo(1f)
+            } else {
+                bottomChromeDisplayed = false
+                displayedTabsVisible = false
+                displayedMiniPlayerVisible = false
+                displayedMiniPlayerSong = null
+            }
+            bottomChromeReady = false
+        } else if (previousIsPlayerRoute) {
+            bottomChromeDisplayed = true
+            displayedTabsVisible = tabsVisible
+            displayedMiniPlayerVisible = miniPlayerVisible
+            displayedMiniPlayerSong = currentSong
+            bottomChromeAlpha.snapTo(1f)
+            bottomChromeOffsetPx.stop()
+            bottomChromeOffsetPx.snapTo(
+                bottomChromeHeightPx.takeIf { it > 0 }?.toFloat()?.plus(bottomChromeHiddenOffsetPx * 0.12f)
+                    ?: bottomChromeHiddenOffsetPx
+            )
+            delay(bottomChromeRevealDelayMs)
+            bottomChromeReady = true
+            bottomChromeOffsetPx.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = bottomChromeRevealDurationMs)
+            )
+        } else {
+            bottomChromeDisplayed = true
+            displayedTabsVisible = tabsVisible
+            displayedMiniPlayerVisible = miniPlayerVisible
+            displayedMiniPlayerSong = currentSong
+            bottomChromeAlpha.snapTo(1f)
+            bottomChromeReady = true
+            bottomChromeOffsetPx.snapTo(0f)
+        }
+        previousIsPlayerRoute = isPlayerRoute
+    }
+
+    LaunchedEffect(currentRoute, transitionUnderlay) {
+        val underlay = transitionUnderlay ?: return@LaunchedEffect
+        val isOnTransitionTarget =
+            currentRoute.isSettingsDestination() || currentRoute.isPlayerDestination()
+        val isStillOnUnderlaySource = currentRoute == underlay.route
+        if (!isOnTransitionTarget && !isStillOnUnderlaySource) {
+            transitionUnderlay = null
+            return@LaunchedEffect
+        }
+        if (!isOnTransitionTarget) return@LaunchedEffect
+        delay(320)
+        if (transitionUnderlay == underlay && isOnTransitionTarget) {
+            transitionUnderlay = null
+        }
+    }
+
+    BackHandler(enabled = isPlayerRoute) {
+        val popped = navController.popBackStack()
+        if (!popped) {
+            navController.navigate(RootScreen.My.route) {
+                popUpTo(navController.graph.startDestinationId) {
+                    inclusive = false
+                }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    SideEffect {
+        activity?.let { host ->
+            host.window.decorView.setBackgroundColor(windowBackgroundColor.toArgb())
+            host.window.statusBarColor = android.graphics.Color.TRANSPARENT
+            host.window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            WindowCompat.getInsetsController(host.window, host.window.decorView).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
+            }
+            if (keepPlayerScreenOn && isPlayerRoute) {
+                host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (!latestIsPlaying && latestCurrentSongSnapshot?.streamInfo != null) {
+                        resumePositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
+                            .getOrElse {
+                                ((latestCurrentSongSnapshot?.durationSeconds ?: 0) * latestProgress).toLong() * 1000L
+                            }
+                        playbackRequestToken += 1
+                        runCatching {
+                            mediaPlayer.reset()
+                            mediaPlayer.setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .build()
+                            )
+                        }
+                        isResolvedPlayerPrepared = false
+                    }
+                }
+
+                Lifecycle.Event.ON_START -> {
+                    Unit
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun openPlayerFullscreen(song: Song) {
+        if (playerOpenInProgress) return
+        currentSongId = song.id
+        currentSongSnapshot = song
+        playerOpenNonce += 1
+        val openNonce = playerOpenNonce
+        scope.launch {
+            playerOpenInProgress = true
+            try {
+                transitionUnderlay = currentTransitionUnderlay()
+                if (bottomChromeVisible) {
+                    bottomChromeOffsetPx.stop()
+                    bottomChromeOffsetPx.snapTo(bottomChromeOffsetPx.value.coerceAtLeast(0f))
+                    bottomChromeOffsetPx.animateTo(
+                        targetValue = 48f,
+                        animationSpec = tween(
+                            durationMillis = 52,
+                            easing = LinearEasing
+                        )
+                    )
+                    bottomChromeReady = false
+                }
+                navController.navigate(RootScreen.Player.create(song.id, openNonce)) {
+                    restoreState = false
+                }
+            } finally {
+                playerOpenInProgress = false
+            }
+        }
+    }
 
     fun navigateToPlayerSong(song: Song) {
-        val hasPlayerEntry = navController.currentBackStack.value.any { entry ->
-            entry.destination.route == RootScreen.Player.route
-        }
-        if (hasPlayerEntry) {
+        if (currentRoute.isPlayerDestination()) {
             currentSongId = song.id
             currentSongSnapshot = song
         } else {
-            navController.navigate(RootScreen.Player.create(song.id)) {
-                launchSingleTop = true
-                restoreState = false
-            }
+            openPlayerFullscreen(song)
         }
     }
 
@@ -283,6 +674,18 @@ fun MusicApp() {
 
     fun syncPlaybackQueueWithSearchResults() {
         playbackQueue = searchState.results.distinctBy { it.stableKey }
+    }
+
+    fun rememberPlaybackHistory(song: Song) {
+        val updated = (playbackHistory + song)
+            .takeLast(300)
+        playbackHistory = updated
+    }
+
+    fun consumePreviousHistorySong(): Song? {
+        val previous = playbackHistory.lastOrNull() ?: return null
+        playbackHistory = playbackHistory.dropLast(1)
+        return previous
     }
 
     fun enqueueAsNext(song: Song, preferredPlaylistId: Int? = null) {
@@ -320,6 +723,7 @@ fun MusicApp() {
     }
 
     fun startMockPlayback(song: Song) {
+        playbackRequestToken += 1
         if (!requestPlaybackAudioFocus()) {
             playbackState = PlaybackUiState(message = "当前无法获取音频焦点")
             return
@@ -354,10 +758,16 @@ fun MusicApp() {
         }
     }
 
-    fun startResolvedPlayback(song: Song) {
+    fun startResolvedPlayback(song: Song, initialPositionMs: Long? = null) {
+        playbackRequestToken += 1
+        val requestToken = playbackRequestToken
         currentSongId = song.id
         currentSongSnapshot = song
-        progress = 0f
+        progress = if (initialPositionMs != null && song.durationSeconds > 0) {
+            (initialPositionMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
         isPlaying = false
         isResolvedPlayerPrepared = false
         playbackState = PlaybackUiState(message = "正在解析 B 站高音质音频…", isBuffering = true)
@@ -369,6 +779,9 @@ fun MusicApp() {
             runCatching {
                 val streamInfo = song.streamInfo ?: error("当前歌曲没有可用音源")
                 val source = BiliIntegration.resolvePlayableSource(streamInfo)
+                if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
+                    return@launch
+                }
                 mediaPlayer.reset()
                 mediaPlayer.setOnPreparedListener(null)
                 mediaPlayer.setOnCompletionListener(null)
@@ -388,8 +801,14 @@ fun MusicApp() {
                     )
                 )
                 mediaPlayer.setOnPreparedListener { player ->
+                    if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
+                        runCatching { player.reset() }
+                        return@setOnPreparedListener
+                    }
                     isResolvedPlayerPrepared = true
                     player.start()
+                    initialPositionMs?.takeIf { it > 0L }?.let { player.seekTo(it.toInt()) }
+                    resumePositionMs = null
                     isPlaying = true
                     playbackState = PlaybackUiState(
                         message = source.qualityLabel?.let { "正在播放 $it 音质" }
@@ -403,6 +822,7 @@ fun MusicApp() {
                     }
                 }
                 mediaPlayer.setOnErrorListener { _, _, _ ->
+                    if (requestToken != playbackRequestToken) return@setOnErrorListener true
                     isResolvedPlayerPrepared = false
                     isPlaying = false
                     abandonPlaybackAudioFocus()
@@ -414,6 +834,7 @@ fun MusicApp() {
                 }
                 mediaPlayer.prepareAsync()
             }.onFailure {
+                if (requestToken != playbackRequestToken) return@onFailure
                 isResolvedPlayerPrepared = false
                 isPlaying = false
                 progress = 0f
@@ -423,7 +844,18 @@ fun MusicApp() {
         }
     }
 
-    fun playSong(song: Song, sourcePlaylistId: Int? = null) {
+    fun playSong(
+        song: Song,
+        sourcePlaylistId: Int? = null,
+        addCurrentToHistory: Boolean = true
+    ) {
+        currentSongSnapshot?.takeIf {
+            addCurrentToHistory &&
+                !it.isSameMedia(song)
+        }?.let(::rememberPlaybackHistory)
+        if (currentSongSnapshot?.isSameMedia(song) != true) {
+            resumePositionMs = null
+        }
         currentSongSnapshot = song
         if (queuedNextSong?.isSameMedia(song) == true) {
             queuedNextSong = null
@@ -436,7 +868,7 @@ fun MusicApp() {
                 syncPlaybackQueueWithSearchResults()
             }
         }
-        if (song.streamInfo != null) startResolvedPlayback(song) else startMockPlayback(song)
+        if (song.streamInfo != null) startResolvedPlayback(song, initialPositionMs = resumePositionMs) else startMockPlayback(song)
     }
 
     fun togglePlayback(song: Song) {
@@ -446,6 +878,8 @@ fun MusicApp() {
             } else if (playbackState.isBuffering) {
                 playbackState = playbackState.copy(message = "音频正在缓冲，请稍候…")
             } else if (mediaPlayer.isPlaying) {
+                resumePositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
+                    .getOrElse { (song.durationSeconds * progress).toLong() * 1000L }
                 mediaPlayer.pause()
                 isPlaying = false
                 shouldResumeAfterFocusLoss = false
@@ -460,10 +894,10 @@ fun MusicApp() {
                     isPlaying = true
                 }.onFailure {
                     isResolvedPlayerPrepared = false
-                    startResolvedPlayback(song)
+                    startResolvedPlayback(song, initialPositionMs = resumePositionMs)
                 }
             } else {
-                startResolvedPlayback(song)
+                startResolvedPlayback(song, initialPositionMs = resumePositionMs)
             }
         } else {
             toggleMockPlayback(song)
@@ -478,6 +912,7 @@ fun MusicApp() {
                     val target = (duration * value.coerceIn(0f, 1f)).toInt()
                     mediaPlayer.seekTo(target)
                     progress = value.coerceIn(0f, 1f)
+                    resumePositionMs = target.toLong()
                 }
             }
         } else {
@@ -515,9 +950,7 @@ fun MusicApp() {
         if (activeQueue.isEmpty()) return from
         if (playbackMode == PlaybackMode.SINGLE_LOOP) return from
         if (playbackMode == PlaybackMode.SHUFFLE) {
-            if (activeQueue.size <= 1) return from
-            val candidates = activeQueue.filterNot { it.isSameMedia(from) }
-            return candidates.randomOrNull() ?: from
+            return playbackHistory.lastOrNull() ?: from
         }
         val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(from) }.coerceAtLeast(0)
         return activeQueue[(currentIndex - 1).floorMod(activeQueue.size)]
@@ -536,13 +969,11 @@ fun MusicApp() {
             when (playbackMode) {
                 PlaybackMode.SINGLE_LOOP -> {
                     playSong(current)
-                    if (isPlayerRoute) navigateToPlayerSong(current)
                 }
                 PlaybackMode.SEQUENCE,
                 PlaybackMode.SHUFFLE -> {
                     val next = nextSong(current)
                     playSong(next)
-                    if (isPlayerRoute) navigateToPlayerSong(next)
                 }
             }
         }
@@ -577,9 +1008,11 @@ fun MusicApp() {
     }
 
     fun openFavoritePicker(song: Song) {
-        val targetPlaylists = playlists.filter { it.remoteMediaId != null }
+        val targetPlaylists = playlists.filter {
+            it.remoteMediaId != null && !hiddenPlaylistIds.contains(it.id)
+        }
         if (targetPlaylists.isEmpty()) {
-            playbackState = PlaybackUiState(message = "请先登录并同步 B 站收藏夹")
+            playbackState = PlaybackUiState(message = "当前没有可显示的收藏夹，请先到设置恢复或同步")
         } else {
             favoritePickerState = FavoritePickerState(song)
         }
@@ -847,6 +1280,14 @@ fun MusicApp() {
         }
     }
 
+    LaunchedEffect(artworkCacheLimit) {
+        val usage = ArtworkImageLoaderProvider.cacheUsageBytes(context)
+        cacheSettingsState = cacheSettingsState.copy(
+            selectedLimit = artworkCacheLimit,
+            currentUsageBytes = usage
+        )
+    }
+
     LaunchedEffect(playlists.toList(), currentSourcePlaylistId) {
         if (currentSourcePlaylistId != 0) {
             syncPlaybackQueueWithPlaylist(currentSourcePlaylistId)
@@ -889,8 +1330,12 @@ fun MusicApp() {
                     latestPlaySong(next)
                 }
                 PlaybackControlCommand.PREVIOUS -> {
-                    val previous = latestPreviousSong(song)
-                    latestPlaySong(previous)
+                    val previous = if (playbackMode == PlaybackMode.SHUFFLE) {
+                        consumePreviousHistorySong() ?: latestPreviousSong(song)
+                    } else {
+                        latestPreviousSong(song)
+                    }
+                    playSong(previous, addCurrentToHistory = false)
                 }
             }
         }
@@ -920,68 +1365,110 @@ fun MusicApp() {
     }
 
     MusicPrototypeTheme(themeMode = themeMode) {
+        CompositionLocalProvider(LocalArtworkImageLoader provides artworkImageLoader) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Scaffold(
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = {
-                    val hideTabs = isPlayerRoute ||
-                        currentRoute?.startsWith("playlist/") == true ||
-                        currentRoute?.startsWith("settings") == true
-                    Column {
-                        AnimatedVisibility(
-                            visible = !isPlayerRoute &&
-                                currentRoute?.startsWith("settings") != true &&
-                                currentSong != null
-                        ) {
-                            currentSong?.let { song ->
-                                MiniPlayer(
-                                    song = song,
-                                    isPlaying = isPlaying,
-                                    darkTheme = darkTheme,
-                                    onOpenPlayer = { navigateToPlayerSong(song) },
-                                    onPlayPause = { togglePlayback(song) },
-                                    onNext = { playSong(nextSong(song)) }
-                                )
-                            }
-                        }
-                        if (!hideTabs) {
-                            BottomTabs(
-                                navController = navController,
-                                tabs = tabs,
-                                darkTheme = darkTheme
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (transitionUnderlayVisible) {
+                    transitionUnderlay?.let { underlay ->
+                        when (underlay.route) {
+                            RootScreen.My.route -> MyPage(
+                                darkTheme = darkTheme,
+                                playlists = playlists,
+                                hiddenPlaylistIds = hiddenPlaylistIds,
+                                loginState = loginState,
+                                bottomContentPadding = underlayBottomContentPadding,
+                                onStartQrLogin = {},
+                                onStartWebLogin = {},
+                                onSyncWebLogin = {},
+                                onCloseWebLogin = {},
+                                onSyncFavorites = {},
+                                onOpenSettings = {},
+                                onLogout = {},
+                                onReorderPlaylists = {},
+                                onHidePlaylist = {},
+                                onOpenPlaylist = {}
                             )
+
+                            RootScreen.Search.route -> SearchPage(
+                                searchState = searchState,
+                                favorites = searchState.results
+                                    .filter(::isSongCollected)
+                                    .map { it.stableKey }
+                                    .toSet(),
+                                darkTheme = darkTheme,
+                                bottomContentPadding = underlayBottomContentPadding,
+                                onKeywordChange = {},
+                                onSearch = {},
+                                onLoadMore = {},
+                                onToggleFavorite = {},
+                                onPlaySong = {}
+                            )
+
+                            RootScreen.PlaylistDetail.route -> {
+                                val underlayPlaylist = underlay.playlistId?.let { playlistId ->
+                                    playlists.firstOrNull { it.id == playlistId }
+                                }
+                                if (underlayPlaylist != null) {
+                                    PlaylistDetailPage(
+                                        playlist = underlayPlaylist,
+                                        darkTheme = darkTheme,
+                                        currentPlayingSong = activePlayerSong,
+                                        bottomContentPadding = underlayBottomContentPadding,
+                                        onBack = {},
+                                        onPlayAll = {},
+                                        onPlaySong = {},
+                                        onPlayNext = {},
+                                        onBatchRemove = {}
+                                    )
+                                }
+                            }
+
+                            else -> Unit
                         }
                     }
                 }
-            ) { padding ->
-                Box(modifier = Modifier.fillMaxSize()) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = RootScreen.My.route,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .let { if (isPlayerRoute) it else it.padding(padding) }
-                    ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = RootScreen.My.route,
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (transitionUnderlayVisible) Color.Transparent else navHostBackgroundColor
+                        )
+                ) {
                         composable(
                             RootScreen.Search.route,
                             enterTransition = {
                                 slideInHorizontally(
                                     initialOffsetX = { -it },
                                     animationSpec = tween(240)
+                                ) + fadeIn(
+                                    initialAlpha = 1f,
+                                    animationSpec = tween(240)
                                 )
                             },
                             exitTransition = {
-                                slideOutHorizontally(
-                                    targetOffsetX = { -it },
-                                    animationSpec = tween(240)
-                                )
+                                if (targetState.destination.route.shouldKeepUnderlyingScreenStill()) {
+                                    slideOutHorizontally(
+                                        targetOffsetX = { 0 },
+                                        animationSpec = tween(260)
+                                    ) + fadeOut(
+                                        targetAlpha = 1f,
+                                        animationSpec = tween(260)
+                                    )
+                                } else {
+                                    slideOutHorizontally(
+                                        targetOffsetX = { -it },
+                                        animationSpec = tween(240)
+                                    )
+                                }
                             },
                             popEnterTransition = {
-                                slideInHorizontally(
-                                    initialOffsetX = { -it },
-                                    animationSpec = tween(240)
-                                )
+                                EnterTransition.None
                             },
                             popExitTransition = {
                                 slideOutHorizontally(
@@ -994,6 +1481,7 @@ fun MusicApp() {
                             searchState = searchState,
                             favorites = searchState.results.filter(::isSongCollected).map { it.stableKey }.toSet(),
                             darkTheme = darkTheme,
+                            bottomContentPadding = pageBottomContentPadding,
                             onKeywordChange = { keyword ->
                                 searchState = searchState.copy(keyword = keyword)
                             },
@@ -1023,13 +1511,26 @@ fun MusicApp() {
                                 slideInHorizontally(
                                     initialOffsetX = { it },
                                     animationSpec = tween(240)
+                                ) + fadeIn(
+                                    initialAlpha = 1f,
+                                    animationSpec = tween(240)
                                 )
                             },
                             exitTransition = {
-                                slideOutHorizontally(
-                                    targetOffsetX = { it },
-                                    animationSpec = tween(240)
-                                )
+                                if (targetState.destination.route == RootScreen.Search.route) {
+                                    slideOutHorizontally(
+                                        targetOffsetX = { it },
+                                        animationSpec = tween(240)
+                                    )
+                                } else {
+                                    slideOutHorizontally(
+                                        targetOffsetX = { 0 },
+                                        animationSpec = tween(260)
+                                    ) + fadeOut(
+                                        targetAlpha = 1f,
+                                        animationSpec = tween(260)
+                                    )
+                                }
                             },
                             popEnterTransition = {
                                 if (initialState.destination.route == RootScreen.Search.route) {
@@ -1038,7 +1539,7 @@ fun MusicApp() {
                                         animationSpec = tween(240)
                                     )
                                 } else {
-                                    null
+                                    EnterTransition.None
                                 }
                             },
                             popExitTransition = {
@@ -1053,6 +1554,7 @@ fun MusicApp() {
                                 playlists = playlists,
                                 hiddenPlaylistIds = hiddenPlaylistIds,
                                 loginState = loginState,
+                                bottomContentPadding = pageBottomContentPadding,
                                 onStartQrLogin = {
                                 scope.launch {
                                     loginState = loginState.copy(
@@ -1133,11 +1635,15 @@ fun MusicApp() {
                                     syncFavoritesConfirmVisible = true
                                 },
                                 onOpenSettings = {
-                                    navController.navigate(RootScreen.Settings.route)
+                                    transitionUnderlay = currentTransitionUnderlay()
+                                    navController.navigate(RootScreen.Settings.route) {
+                                        launchSingleTop = true
+                                    }
                                 },
                                 onLogout = {
                                     logoutConfirmVisible = true
                                 },
+                                onReorderPlaylists = ::setImportedPlaylistOrder,
                                 onHidePlaylist = { playlistId ->
                                     if (!hiddenPlaylistIds.contains(playlistId)) {
                                         hiddenPlaylistIds.add(playlistId)
@@ -1155,38 +1661,49 @@ fun MusicApp() {
                         enterTransition = {
                             slideInHorizontally(
                                 initialOffsetX = { it },
-                                animationSpec = tween(240)
+                                animationSpec = tween(260)
+                            ) + fadeIn(
+                                initialAlpha = 1f,
+                                animationSpec = tween(260)
                             )
                         },
                         exitTransition = {
                             slideOutHorizontally(
-                                targetOffsetX = { -it / 5 },
+                                targetOffsetX = { -it / 8 },
                                 animationSpec = tween(220)
                             )
                         },
                         popEnterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { -it / 5 },
-                                animationSpec = tween(220)
-                            )
+                            EnterTransition.None
                         },
                         popExitTransition = {
                             slideOutHorizontally(
                                 targetOffsetX = { it },
-                                animationSpec = tween(240)
+                                animationSpec = tween(260)
                             )
                         }
                     ) {
                         SettingsPage(
                             darkTheme = darkTheme,
                             allowAudioMixing = allowAudioMixing,
+                            keepPlayerScreenOn = keepPlayerScreenOn,
                             onBack = { navController.popBackStack() },
                             onToggleAudioMixing = ::updateAllowAudioMixing,
+                            onToggleKeepPlayerScreenOn = ::updateKeepPlayerScreenOn,
                             onOpenAppearance = {
-                                navController.navigate(RootScreen.SettingsAppearance.route)
+                                navController.navigate(RootScreen.SettingsAppearance.route) {
+                                    launchSingleTop = true
+                                }
                             },
                             onOpenHiddenPlaylists = {
-                                navController.navigate(RootScreen.SettingsHiddenPlaylists.route)
+                                navController.navigate(RootScreen.SettingsHiddenPlaylists.route) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenCacheSettings = {
+                                navController.navigate(RootScreen.SettingsCache.route) {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -1195,25 +1712,25 @@ fun MusicApp() {
                         enterTransition = {
                             slideInHorizontally(
                                 initialOffsetX = { it },
-                                animationSpec = tween(240)
+                                animationSpec = tween(260)
+                            ) + fadeIn(
+                                initialAlpha = 1f,
+                                animationSpec = tween(260)
                             )
                         },
                         exitTransition = {
                             slideOutHorizontally(
-                                targetOffsetX = { -it / 5 },
+                                targetOffsetX = { -it / 8 },
                                 animationSpec = tween(220)
                             )
                         },
                         popEnterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { -it / 5 },
-                                animationSpec = tween(220)
-                            )
+                            EnterTransition.None
                         },
                         popExitTransition = {
                             slideOutHorizontally(
                                 targetOffsetX = { it },
-                                animationSpec = tween(220)
+                                animationSpec = tween(260)
                             )
                         }
                     ) {
@@ -1229,25 +1746,25 @@ fun MusicApp() {
                         enterTransition = {
                             slideInHorizontally(
                                 initialOffsetX = { it },
-                                animationSpec = tween(240)
+                                animationSpec = tween(260)
+                            ) + fadeIn(
+                                initialAlpha = 1f,
+                                animationSpec = tween(260)
                             )
                         },
                         exitTransition = {
                             slideOutHorizontally(
-                                targetOffsetX = { -it / 5 },
+                                targetOffsetX = { -it / 8 },
                                 animationSpec = tween(220)
                             )
                         },
                         popEnterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { -it / 5 },
-                                animationSpec = tween(220)
-                            )
+                            EnterTransition.None
                         },
                         popExitTransition = {
                             slideOutHorizontally(
                                 targetOffsetX = { it },
-                                animationSpec = tween(220)
+                                animationSpec = tween(260)
                             )
                         }
                     ) {
@@ -1271,11 +1788,13 @@ fun MusicApp() {
                         )
                     }
                     composable(
-                        route = RootScreen.PlaylistDetail.route,
-                        arguments = listOf(navArgument("id") { type = NavType.IntType }),
+                        RootScreen.SettingsCache.route,
                         enterTransition = {
                             slideInHorizontally(
                                 initialOffsetX = { it },
+                                animationSpec = tween(260)
+                            ) + fadeIn(
+                                initialAlpha = 1f,
                                 animationSpec = tween(260)
                             )
                         },
@@ -1286,7 +1805,53 @@ fun MusicApp() {
                             )
                         },
                         popEnterTransition = {
-                            null
+                            EnterTransition.None
+                        },
+                        popExitTransition = {
+                            slideOutHorizontally(
+                                targetOffsetX = { it },
+                                animationSpec = tween(260)
+                            )
+                        }
+                    ) {
+                        CacheSettingsPage(
+                            darkTheme = darkTheme,
+                            state = cacheSettingsState,
+                            onBack = { navController.popBackStack() },
+                            onSelectLimit = ::updateArtworkCacheLimit,
+                            onClearCache = { clearCacheConfirmVisible = true }
+                        )
+                    }
+                    composable(
+                        route = RootScreen.PlaylistDetail.route,
+                        arguments = listOf(navArgument("id") { type = NavType.IntType }),
+                        enterTransition = {
+                            slideInHorizontally(
+                                initialOffsetX = { it },
+                                animationSpec = tween(260)
+                            ) + fadeIn(
+                                initialAlpha = 1f,
+                                animationSpec = tween(260)
+                            )
+                            },
+                            exitTransition = {
+                                if (targetState.destination.route.isPlayerDestination()) {
+                                    slideOutVertically(
+                                        targetOffsetY = { 0 },
+                                        animationSpec = tween(durationMillis = 260)
+                                    ) + fadeOut(
+                                        targetAlpha = 1f,
+                                        animationSpec = tween(260)
+                                    )
+                                } else {
+                                    slideOutHorizontally(
+                                        targetOffsetX = { -it / 8 },
+                                        animationSpec = tween(220)
+                                    )
+                                }
+                            },
+                        popEnterTransition = {
+                            EnterTransition.None
                         },
                         popExitTransition = {
                             slideOutHorizontally(
@@ -1301,18 +1866,21 @@ fun MusicApp() {
                             playlist = playlist,
                             darkTheme = darkTheme,
                             currentPlayingSong = activePlayerSong,
+                            bottomContentPadding = pageBottomContentPadding,
                             onBack = { navController.popBackStack() },
                             onPlayAll = {
                                 syncPlaybackQueueWithPlaylist(playlist.id)
                                 playlist.songs.firstOrNull()?.let { firstSong ->
                                     playSong(firstSong, sourcePlaylistId = playlist.id)
-                                    navigateToPlayerSong(firstSong)
+                                    openPlayerFullscreen(firstSong)
                                 }
                             },
                             onPlaySong = { song ->
                                 syncPlaybackQueueWithPlaylist(playlist.id)
-                                playSong(song, sourcePlaylistId = playlist.id)
-                                navigateToPlayerSong(song)
+                                if (activePlayerSong?.let { song.isSameMedia(it) } != true) {
+                                    playSong(song, sourcePlaylistId = playlist.id)
+                                }
+                                openPlayerFullscreen(song)
                             },
                             onPlayNext = { song ->
                                 enqueueAsNext(song, preferredPlaylistId = playlist.id)
@@ -1344,29 +1912,32 @@ fun MusicApp() {
                     }
                         composable(
                             route = RootScreen.Player.route,
-                            arguments = listOf(navArgument("id") { type = NavType.IntType }),
+                            arguments = listOf(
+                                navArgument("id") { type = NavType.IntType },
+                                navArgument("nonce") {
+                                    type = NavType.IntType
+                                    defaultValue = 0
+                                }
+                            ),
                             enterTransition = {
                                 slideInVertically(
-                                    initialOffsetY = { it },
+                                    initialOffsetY = { fullHeight -> fullHeight },
+                                    animationSpec = tween(durationMillis = 260)
+                                ) + fadeIn(
+                                    initialAlpha = 1f,
                                     animationSpec = tween(260)
                                 )
                             },
                             exitTransition = {
-                                slideOutVertically(
-                                    targetOffsetY = { it },
-                                    animationSpec = tween(240)
-                                )
+                                ExitTransition.None
                             },
                             popEnterTransition = {
-                                slideInVertically(
-                                    initialOffsetY = { it / 5 },
-                                    animationSpec = tween(220)
-                                )
+                                EnterTransition.None
                             },
                             popExitTransition = {
                                 slideOutVertically(
-                                    targetOffsetY = { it },
-                                    animationSpec = tween(260)
+                                    targetOffsetY = { fullHeight -> fullHeight },
+                                    animationSpec = tween(durationMillis = 280)
                                 )
                             }
                         ) { entry ->
@@ -1414,37 +1985,75 @@ fun MusicApp() {
                             onProgressChange = { seekSong(song, it) },
                             onPlayPause = { togglePlayback(song) },
                             onPrev = {
-                                val prev = previousSong(song)
-                                playSong(prev)
-                                navigateToPlayerSong(prev)
+                                val prev = if (playbackMode == PlaybackMode.SHUFFLE) {
+                                    consumePreviousHistorySong() ?: previousSong(song)
+                                } else {
+                                    previousSong(song)
+                                }
+                                playSong(prev, addCurrentToHistory = false)
                             },
                             onNext = {
                                 val next = nextSong(song)
                                 playSong(next)
-                                navigateToPlayerSong(next)
                             },
                             onTogglePlaybackMode = { cyclePlaybackMode() }
                             )
                         }
-                    }
+                }
 
-                    if (!isPlayerRoute) {
-                        TopHintOverlay(
-                            message = modeHintText,
-                            darkTheme = darkTheme,
-                            modifier = Modifier
-                                .statusBarsPadding()
-                                .padding(top = 10.dp)
-                                .wrapContentSize()
-                        )
+                if (bottomChromeDisplayed) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .onSizeChanged { bottomChromeHeightPx = it.height }
+                            .graphicsLayer {
+                                translationY = bottomChromeOffsetPx.value
+                                alpha = bottomChromeAlpha.value
+                            }
+                    ) {
+                        if (displayedMiniPlayerVisible) {
+                        displayedMiniPlayerSong?.let { song ->
+                            MiniPlayer(
+                                song = song,
+                                isPlaying = isPlaying,
+                                rotationDegrees = miniPlayerArtworkRotationDegrees,
+                                darkTheme = darkTheme,
+                                modifier = Modifier
+                                    .padding(
+                                        bottom = if (displayedTabsVisible) 0.dp else 4.dp + bottomInset
+                                    ),
+                                onOpenPlayer = { navigateToPlayerSong(song) },
+                                onPlayPause = { togglePlayback(song) },
+                                onNext = { playSong(nextSong(song)) }
+                            )
+                        }
+                        }
+                        if (displayedTabsVisible) {
+                            BottomTabs(
+                                navController = navController,
+                                tabs = tabs,
+                                darkTheme = darkTheme
+                            )
+                        }
                     }
                 }
+
+                TopHintOverlay(
+                    message = modeHintText,
+                    darkTheme = darkTheme,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = if (isPlayerRoute) 14.dp else 10.dp, start = 20.dp, end = 20.dp)
+                )
             }
 
             favoritePickerState?.let { picker ->
                 FavoritePlaylistDialog(
                     song = picker.song,
-                    playlists = playlists.filter { it.remoteMediaId != null },
+                    playlists = playlists.filter {
+                        it.remoteMediaId != null && !hiddenPlaylistIds.contains(it.id)
+                    },
                     darkTheme = darkTheme,
                     onDismiss = { favoritePickerState = null },
                     onTogglePlaylist = { playlist, isCollected ->
@@ -1467,6 +2076,37 @@ fun MusicApp() {
                             }.onFailure { error ->
                                 playbackState = PlaybackUiState(message = error.message ?: "操作失败")
                             }
+                        }
+                    }
+                )
+            }
+
+            if (clearCacheConfirmVisible) {
+                AlertDialog(
+                    onDismissRequest = { clearCacheConfirmVisible = false },
+                    title = { Text("清理缓存") },
+                    text = { Text("确定清理封面缓存吗？在线音源不会离线保存到本地。") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                clearCacheConfirmVisible = false
+                                scope.launch {
+                                    cacheSettingsState = cacheSettingsState.copy(isClearing = true)
+                                    ArtworkImageLoaderProvider.clearAll(context)
+                                    cacheSettingsState = cacheSettingsState.copy(
+                                        isClearing = false,
+                                        currentUsageBytes = ArtworkImageLoaderProvider.cacheUsageBytes(context)
+                                    )
+                                    showMessage("缓存已清理")
+                                }
+                            }
+                        ) {
+                            Text("清理")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { clearCacheConfirmVisible = false }) {
+                            Text("取消")
                         }
                     }
                 )
@@ -1517,6 +2157,7 @@ fun MusicApp() {
                     }
                 )
             }
+        }
         }
     }
 }

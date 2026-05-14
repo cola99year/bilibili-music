@@ -16,7 +16,6 @@ import androidx.media.app.NotificationCompat.MediaStyle
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
-import coil.ImageLoader
 import coil.request.ImageRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -192,7 +191,7 @@ class PlaybackControlService : Service() {
     private suspend fun loadBitmap(url: String?): Bitmap? {
         if (url.isNullOrBlank()) return null
         return runCatching {
-            val loader = ImageLoader(this)
+            val loader = ArtworkImageLoaderProvider.obtain(this)
             val result = loader.execute(
                 ImageRequest.Builder(this)
                     .data(url)

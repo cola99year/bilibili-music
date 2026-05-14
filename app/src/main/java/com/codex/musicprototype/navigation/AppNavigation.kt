@@ -11,12 +11,14 @@ sealed class RootScreen(val route: String) {
     data object Settings : RootScreen("settings")
     data object SettingsAppearance : RootScreen("settings/appearance")
     data object SettingsHiddenPlaylists : RootScreen("settings/hidden-playlists")
+    data object SettingsPlayback : RootScreen("settings/playback")
+    data object SettingsCache : RootScreen("settings/cache")
     data object PlaylistDetail : RootScreen("playlist/{id}") {
         fun create(id: Int) = "playlist/$id"
     }
 
-    data object Player : RootScreen("player/{id}") {
-        fun create(id: Int) = "player/$id"
+    data object Player : RootScreen("player/{id}?nonce={nonce}") {
+        fun create(id: Int, nonce: Int) = "player/$id?nonce=$nonce"
     }
 }
 

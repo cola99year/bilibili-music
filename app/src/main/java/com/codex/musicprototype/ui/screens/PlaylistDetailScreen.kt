@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codex.musicprototype.ui.theme.Emerald400
@@ -58,6 +59,7 @@ fun PlaylistDetailPage(
     playlist: Playlist,
     darkTheme: Boolean,
     currentPlayingSong: Song?,
+    bottomContentPadding: Dp = 0.dp,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onPlaySong: (Song) -> Unit,
@@ -216,6 +218,7 @@ fun PlaylistDetailPage(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomContentPadding + 12.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             items(filteredSongs, key = { song -> song.id }) { song ->
@@ -246,7 +249,6 @@ fun PlaylistDetailPage(
                     }
                 )
             }
-            item { Spacer(modifier = Modifier.height(12.dp)) }
         }
     }
 }

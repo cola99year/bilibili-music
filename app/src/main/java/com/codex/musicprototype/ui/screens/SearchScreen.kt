@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.codex.musicprototype.ui.theme.Emerald400
 import com.codex.musicprototype.ui.theme.Pink500
@@ -34,6 +35,7 @@ fun SearchPage(
     searchState: SearchUiState,
     favorites: Set<String>,
     darkTheme: Boolean,
+    bottomContentPadding: Dp = 0.dp,
     onKeywordChange: (String) -> Unit,
     onSearch: () -> Unit,
     onLoadMore: () -> Unit,
@@ -102,6 +104,7 @@ fun SearchPage(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomContentPadding + 12.dp),
                 verticalArrangement = Arrangement.Top
             ) {
                 if (searchState.isLoading) {
@@ -137,7 +140,6 @@ fun SearchPage(
                         }
                     }
                 }
-                item { Spacer(modifier = Modifier.height(12.dp)) }
             }
         }
     }

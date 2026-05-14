@@ -41,7 +41,7 @@ fun MusicPrototypeTheme(
     }
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = Typography,
+        typography = appTypography(),
         content = content
     )
 }

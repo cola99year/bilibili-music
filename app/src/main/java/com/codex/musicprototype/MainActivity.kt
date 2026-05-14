@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         setContent {
-            MusicApp()
+            MusicApp(activity = this)
         }
     }
 }

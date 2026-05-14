@@ -16,16 +16,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,10 +47,13 @@ import com.codex.musicprototype.ui.theme.Zinc800
 fun SettingsPage(
     darkTheme: Boolean,
     allowAudioMixing: Boolean,
+    keepPlayerScreenOn: Boolean,
     onBack: () -> Unit,
     onToggleAudioMixing: (Boolean) -> Unit,
+    onToggleKeepPlayerScreenOn: (Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
-    onOpenHiddenPlaylists: () -> Unit
+    onOpenHiddenPlaylists: () -> Unit,
+    onOpenCacheSettings: () -> Unit
 ) {
     GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
         Column(
@@ -55,33 +63,120 @@ fun SettingsPage(
                 .padding(16.dp)
         ) {
             TopSettingsHeader(title = "设置", darkTheme = darkTheme, onBack = onBack)
-            Spacer(modifier = Modifier.height(16.dp))
-            SettingsToggleCard(
-                darkTheme = darkTheme,
-                title = "允许与其他应用同时播放",
-                subtitle = if (allowAudioMixing) {
-                    "开启后，音乐可与其他应用声音同时播放"
-                } else {
-                    "关闭后，其他应用发声会暂停音乐，结束后自动恢复"
-                },
-                checked = allowAudioMixing,
-                onCheckedChange = onToggleAudioMixing
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            SettingsEntryCard(
-                darkTheme = darkTheme,
-                title = "外观",
-                subtitle = "深色、浅色、跟随系统",
-                onClick = onOpenAppearance
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            SettingsEntryCard(
-                darkTheme = darkTheme,
-                title = "已隐藏收藏夹",
-                subtitle = "管理在我的页面隐藏的收藏夹",
-                onClick = onOpenHiddenPlaylists
-            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(if (darkTheme) Zinc800 else Color.White)
+            ) {
+                SettingsToggleBoardRow(
+                    darkTheme = darkTheme,
+                    title = "允许与其他应用同时播放",
+                    subtitle = if (allowAudioMixing) {
+                        "开启后，音乐可与其他应用声音同时播放"
+                    } else {
+                        "关闭后，其他应用发声会暂停音乐，结束后自动恢复"
+                    },
+                    checked = allowAudioMixing,
+                    onCheckedChange = onToggleAudioMixing
+                )
+                BoardDivider(darkTheme = darkTheme)
+                SettingsToggleBoardRow(
+                    darkTheme = darkTheme,
+                    title = "播放页常亮",
+                    subtitle = if (keepPlayerScreenOn) {
+                        "开启后，进入播放器全屏页会保持亮屏"
+                    } else {
+                        "关闭后，播放器全屏页跟随系统自动息屏"
+                    },
+                    checked = keepPlayerScreenOn,
+                    onCheckedChange = onToggleKeepPlayerScreenOn
+                )
+                BoardDivider(darkTheme = darkTheme)
+                SettingsEntryBoardRow(
+                    darkTheme = darkTheme,
+                    title = "外观",
+                    subtitle = "深色、浅色、跟随系统",
+                    onClick = onOpenAppearance
+                )
+                BoardDivider(darkTheme = darkTheme)
+                SettingsEntryBoardRow(
+                    darkTheme = darkTheme,
+                    title = "缓存",
+                    subtitle = "管理封面缓存大小与清理",
+                    onClick = onOpenCacheSettings
+                )
+                BoardDivider(darkTheme = darkTheme)
+                SettingsEntryBoardRow(
+                    darkTheme = darkTheme,
+                    title = "已隐藏收藏夹",
+                    subtitle = "管理在我的页面隐藏的收藏夹",
+                    onClick = onOpenHiddenPlaylists
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun BoardDivider(darkTheme: Boolean) {
+    HorizontalDivider(
+        color = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color(0xFFF3E4ED),
+        thickness = 1.dp
+    )
+}
+
+@Composable
+private fun SettingsToggleBoardRow(
+    darkTheme: Boolean,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(text = subtitle, color = if (darkTheme) Zinc400 else Zinc500)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsEntryBoardRow(
+    darkTheme: Boolean,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(text = subtitle, color = if (darkTheme) Zinc400 else Zinc500)
+        }
+        Icon(
+            imageVector = Icons.Default.NavigateNext,
+            contentDescription = null,
+            tint = if (darkTheme) Zinc400 else Zinc500
+        )
     }
 }
 
@@ -133,7 +228,7 @@ fun AppearanceSettingsPage(
                 .padding(16.dp)
         ) {
             TopSettingsHeader(title = "外观", darkTheme = darkTheme, onBack = onBack)
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             ThemeMode.values().forEach { mode ->
                 val selected = themeMode == mode
                 Row(
@@ -171,7 +266,7 @@ fun AppearanceSettingsPage(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(2.dp))
             }
         }
     }
@@ -198,7 +293,7 @@ fun HiddenPlaylistsSettingsPage(
                 .padding(16.dp)
         ) {
             TopSettingsHeader(title = "已隐藏收藏夹", darkTheme = darkTheme, onBack = onBack)
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             if (hiddenPlaylists.isEmpty()) {
                 Text(
                     text = "当前没有已隐藏的收藏夹",
@@ -220,10 +315,10 @@ fun HiddenPlaylistsSettingsPage(
                         modifier = Modifier.clickable { onRestoreAllPlaylists() }
                     )
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(hiddenPlaylists, key = { it.id }) { playlist ->
                         HiddenPlaylistCard(
@@ -233,6 +328,92 @@ fun HiddenPlaylistsSettingsPage(
                         )
                     }
                     item { Spacer(modifier = Modifier.height(12.dp)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CacheSettingsPage(
+    darkTheme: Boolean,
+    state: CacheSettingsUiState,
+    onBack: () -> Unit,
+    onSelectLimit: (ArtworkCacheLimit) -> Unit,
+    onClearCache: () -> Unit
+) {
+    var sliderValue by remember(state.selectedLimit) {
+        mutableFloatStateOf(ArtworkCacheLimit.entries.indexOf(state.selectedLimit).toFloat())
+    }
+    GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(16.dp)
+        ) {
+            TopSettingsHeader(title = "缓存", darkTheme = darkTheme, onBack = onBack)
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (darkTheme) Zinc800 else Color.White)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
+            ) {
+                Text(text = "缓存最大占用", fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Slider(
+                        value = sliderValue,
+                        onValueChange = { value ->
+                            sliderValue = value
+                        },
+                        onValueChangeFinished = {
+                            val index = sliderValue.toInt().coerceIn(0, ArtworkCacheLimit.entries.lastIndex)
+                            sliderValue = index.toFloat()
+                            onSelectLimit(ArtworkCacheLimit.entries[index])
+                        },
+                        valueRange = 0f..ArtworkCacheLimit.entries.lastIndex.toFloat(),
+                        steps = (ArtworkCacheLimit.entries.size - 2).coerceAtLeast(0),
+                        modifier = Modifier.weight(1f),
+                        colors = SliderDefaults.colors(
+                            thumbColor = if (darkTheme) Emerald400 else Pink500,
+                            activeTrackColor = if (darkTheme) Emerald400 else Pink500
+                        )
+                    )
+                    Text(
+                        text = state.selectedLimit.label,
+                        modifier = Modifier.padding(start = 12.dp),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "当前缓存占用",
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = formatCacheSize(state.currentUsageBytes),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = if (state.isClearing) "清理中…" else "清除缓存",
+                        color = if (darkTheme) Emerald400 else Pink500,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(enabled = !state.isClearing) { onClearCache() }
+                    )
                 }
             }
         }
@@ -290,7 +471,7 @@ private fun SettingsEntryCard(
             )
         }
         Icon(
-            imageVector = Icons.Default.ExpandMore,
+            imageVector = Icons.Default.NavigateNext,
             contentDescription = null,
             tint = if (darkTheme) Zinc400 else Zinc500
         )

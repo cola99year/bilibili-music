@@ -1,5 +1,6 @@
 package com.codex.musicprototype
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,13 +10,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -64,11 +65,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.coerceAtLeast
-import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.sp
 import com.codex.musicprototype.ui.theme.Emerald400
 import com.codex.musicprototype.ui.theme.Emerald900
@@ -121,6 +121,8 @@ fun PlayerPage(
     onNext: () -> Unit,
     onTogglePlaybackMode: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+
     val elapsed = (song.durationSeconds * progress).toInt()
     val titleScrollState = rememberScrollState()
     var titleOverflow by remember(song.title) { mutableStateOf(false) }
@@ -149,24 +151,50 @@ fun PlayerPage(
                     colors = if (darkTheme) {
                         listOf(Emerald900, Zinc900, Zinc950)
                     } else {
-                        listOf(Color(0xFFE8B2D3), Color(0xFFF1E3EC), Color(0xFFF8F7F8))
+                        listOf(Color(0xFFE8B2D3), Color(0xFFF0E0EA), Color(0xFFF2DDE8))
                     }
                 )
             )
     ) {
         val layoutWidth = maxWidth
-        val coverSize = (layoutWidth - 64.dp).coerceAtMost(300.dp).coerceAtLeast(228.dp)
-        val bottomControlsHeight = 228.dp
+        val layoutHeight = maxHeight
+        val density = LocalDensity.current
+        val compactWindow = layoutWidth < 360.dp && layoutHeight < 720.dp
+        val pageHorizontalPadding = (layoutWidth * 0.06f).coerceIn(18.dp, 22.dp)
+        val coverMaxWidth = (layoutWidth - (pageHorizontalPadding * 2.1f)).coerceIn(
+            220.dp,
+            if (compactWindow) 292.dp else 336.dp
+        )
+        val coverMaxHeight = (layoutHeight * if (compactWindow) 0.30f else 0.40f).coerceIn(208.dp, 360.dp)
+        val coverSize = minOf(coverMaxWidth, coverMaxHeight)
+        val titleLineHeight = 24.sp
+        val titleHeight = with(density) {
+            (titleLineHeight.toDp() * 3) + if (compactWindow) 18.dp else 14.dp
+        }
+        val sectionSpacing = if (compactWindow) 12.dp else 18.dp
+        val controlsBottomPadding = if (compactWindow) 8.dp else 18.dp
+        val bottomSafeInset = with(density) {
+            WindowInsets.navigationBars.getBottom(this).toDp().coerceAtMost(if (compactWindow) 18.dp else 24.dp)
+        }
+        val fullPlayerTopShift = if (compactWindow) {
+            0.dp
+        } else {
+            (layoutHeight * 0.038f).coerceIn(14.dp, 32.dp)
+        }
+        val controlRowHeight = if (compactWindow) 76.dp else 84.dp
+        val secondaryButtonSize = if (compactWindow) 48.dp else 54.dp
+        val secondaryIconSize = if (compactWindow) 25.dp else 28.dp
+        val skipButtonSize = if (compactWindow) 58.dp else 66.dp
+        val skipIconSize = if (compactWindow) 32.dp else 36.dp
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 28.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = bottomControlsHeight)
+                .padding(horizontal = pageHorizontalPadding)
+                .padding(bottom = controlsBottomPadding + bottomSafeInset)
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(if (compactWindow) 4.dp else 10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -180,76 +208,139 @@ fun PlayerPage(
                     Icon(Icons.Default.OpenInNew, contentDescription = "打开原视频")
                 }
             }
-            TopHintOverlay(
-                message = modeHint,
-                darkTheme = darkTheme,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            Spacer(modifier = Modifier.height(28.dp))
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(coverSize)
-                    .shadow(22.dp, RoundedCornerShape(percent = 9))
-                    .clip(RoundedCornerShape(percent = 9))
-                    .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
-                contentAlignment = Alignment.Center
-            ) {
-                SongArtwork(
-                    coverUrl = song.coverUrl,
-                    darkTheme = darkTheme,
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(percent = 9),
-                    iconSize = 150.dp
-                )
+            if (!compactWindow) {
+                Spacer(modifier = Modifier.height(fullPlayerTopShift))
             }
-            Spacer(modifier = Modifier.height(26.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.Start
-            ) {
-                Box(
+            if (compactWindow) {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(76.dp)
-                        .verticalScroll(titleScrollState),
-                    contentAlignment = Alignment.CenterStart
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Text(
-                        text = song.title,
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .size(coverSize)
+                            .shadow(22.dp, RoundedCornerShape(percent = 9))
+                            .clip(RoundedCornerShape(percent = 9))
+                            .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SongArtwork(
+                            coverUrl = song.coverUrl,
+                            darkTheme = darkTheme,
+                            modifier = Modifier.fillMaxSize(),
+                            shape = RoundedCornerShape(percent = 9),
+                            iconSize = (coverSize * 0.45f).coerceIn(96.dp, 150.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(sectionSpacing))
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        fontSize = 16.sp,
-                        lineHeight = 24.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (darkTheme) MaterialTheme.colorScheme.onSurface else Color(0xFF1F1F24),
-                        maxLines = Int.MAX_VALUE,
-                        overflow = TextOverflow.Clip,
-                        onTextLayout = { layoutResult ->
-                            titleOverflow = layoutResult.lineCount > 3 || layoutResult.hasVisualOverflow
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(titleHeight)
+                                .verticalScroll(titleScrollState),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = song.title,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 2.dp),
+                                fontSize = 16.sp,
+                                lineHeight = titleLineHeight,
+                                fontWeight = FontWeight.Medium,
+                                color = if (darkTheme) MaterialTheme.colorScheme.onSurface else Color(0xFF1F1F24),
+                                maxLines = Int.MAX_VALUE,
+                                overflow = TextOverflow.Clip,
+                                onTextLayout = { layoutResult ->
+                                    titleOverflow = layoutResult.lineCount > 3 || layoutResult.hasVisualOverflow
+                                }
+                            )
                         }
-                    )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = song.artist,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (darkTheme) Zinc400 else Color(0xFF7B7B82),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = song.artist,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (darkTheme) Zinc400 else Color(0xFF7B7B82),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(18.dp))
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(coverSize)
+                            .shadow(22.dp, RoundedCornerShape(percent = 9))
+                            .clip(RoundedCornerShape(percent = 9))
+                            .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SongArtwork(
+                            coverUrl = song.coverUrl,
+                            darkTheme = darkTheme,
+                            modifier = Modifier.fillMaxSize(),
+                            shape = RoundedCornerShape(percent = 9),
+                            iconSize = (coverSize * 0.45f).coerceIn(96.dp, 150.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(titleHeight)
+                                .verticalScroll(titleScrollState),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = song.title,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 2.dp),
+                                fontSize = 16.sp,
+                                lineHeight = titleLineHeight,
+                                fontWeight = FontWeight.Medium,
+                                color = if (darkTheme) MaterialTheme.colorScheme.onSurface else Color(0xFF1F1F24),
+                                maxLines = Int.MAX_VALUE,
+                                overflow = TextOverflow.Clip,
+                                onTextLayout = { layoutResult ->
+                                    titleOverflow = layoutResult.lineCount > 3 || layoutResult.hasVisualOverflow
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = song.artist,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (darkTheme) Zinc400 else Color(0xFF7B7B82),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
-        }
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp)
-                .navigationBarsPadding()
-                .padding(bottom = 20.dp)
-        ) {
+            Spacer(modifier = Modifier.height(if (compactWindow) 4.dp else 8.dp))
             Slider(
                 value = progress.coerceIn(0f, 1f),
                 onValueChange = onProgressChange,
@@ -275,11 +366,11 @@ fun PlayerPage(
                     fontSize = 12.sp
                 )
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(if (compactWindow) 8.dp else 12.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .requiredSize(width = layoutWidth - 56.dp, height = 92.dp),
+                    .height(controlRowHeight),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -290,8 +381,8 @@ fun PlayerPage(
                             PlaybackMode.SINGLE_LOOP -> Icons.Default.RepeatOne
                         },
                         darkTheme = darkTheme,
-                        buttonSize = 54.dp,
-                        iconSize = 28.dp,
+                        buttonSize = secondaryButtonSize,
+                        iconSize = secondaryIconSize,
                         onClick = onTogglePlaybackMode
                     )
                 }
@@ -299,8 +390,8 @@ fun PlayerPage(
                     SecondaryControl(
                         icon = Icons.Default.SkipPrevious,
                         darkTheme = darkTheme,
-                        buttonSize = 62.dp,
-                        iconSize = 34.dp,
+                        buttonSize = skipButtonSize,
+                        iconSize = skipIconSize,
                         onClick = onPrev
                     )
                 }
@@ -315,21 +406,21 @@ fun PlayerPage(
                     SecondaryControl(
                         icon = Icons.Default.SkipNext,
                         darkTheme = darkTheme,
-                        buttonSize = 62.dp,
-                        iconSize = 34.dp,
+                        buttonSize = skipButtonSize,
+                        iconSize = skipIconSize,
                         onClick = onNext
                     )
                 }
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     IconButton(
                         onClick = onToggleFavorite,
-                        modifier = Modifier.size(54.dp)
+                        modifier = Modifier.size(secondaryButtonSize)
                     ) {
                         Icon(
                             imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = "管理 B 站收藏夹",
                             tint = if (isFavorite) Pink500 else if (darkTheme) Zinc400 else Color(0xFF8B8B92),
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(if (compactWindow) 28.dp else 30.dp)
                         )
                     }
                 }

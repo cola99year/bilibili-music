@@ -32,6 +32,12 @@ enum class ThemeMode {
     DARK
 }
 
+data class CacheSettingsUiState(
+    val selectedLimit: ArtworkCacheLimit = ArtworkCacheLimit.MEDIUM,
+    val currentUsageBytes: Long = 0L,
+    val isClearing: Boolean = false
+)
+
 data class SearchUiState(
     val keyword: String = "",
     val results: List<Song> = emptyList(),
