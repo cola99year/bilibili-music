@@ -864,13 +864,14 @@ fun SecondaryControl(
     darkTheme: Boolean,
     buttonSize: Dp = 52.dp,
     iconSize: Dp = 28.dp,
+    tint: Color = if (darkTheme) Zinc400 else Zinc500,
     onClick: () -> Unit = {}
 ) {
     IconButton(onClick = onClick, modifier = Modifier.size(buttonSize)) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (darkTheme) Zinc400 else Zinc500,
+            tint = tint,
             modifier = Modifier.size(iconSize)
         )
     }
@@ -880,6 +881,8 @@ fun SecondaryControl(
 fun PrimaryControl(
     icon: ImageVector,
     darkTheme: Boolean,
+    gradientColors: List<Color> = if (darkTheme) listOf(Emerald600, Emerald400) else listOf(Pink400, Pink500),
+    iconTint: Color = Color.White,
     onClick: () -> Unit
 ) {
     val buttonSize = 62.dp
@@ -891,7 +894,7 @@ fun PrimaryControl(
             .clip(CircleShape)
             .background(
                 Brush.linearGradient(
-                    colors = if (darkTheme) listOf(Emerald600, Emerald400) else listOf(Pink400, Pink500),
+                    colors = gradientColors,
                     start = Offset.Zero,
                     end = Offset.Infinite
                 )
@@ -902,7 +905,7 @@ fun PrimaryControl(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
+            tint = iconTint,
             modifier = Modifier.size(iconSize)
         )
     }

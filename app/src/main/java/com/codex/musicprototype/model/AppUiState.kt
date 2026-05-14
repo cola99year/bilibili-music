@@ -32,6 +32,26 @@ enum class ThemeMode {
     DARK
 }
 
+enum class PlayerArtworkStyle(
+    val label: String,
+    val description: String
+) {
+    ROUNDED_SQUARE(
+        label = "圆角方形",
+        description = "当前样式，圆角正方形专辑封面"
+    ),
+    ROTATING_DISC(
+        label = "旋转唱片",
+        description = "圆形唱片样式，按播放状态持续旋转"
+    );
+
+    companion object {
+        fun fromStored(value: String?): PlayerArtworkStyle {
+            return entries.firstOrNull { it.name == value } ?: ROUNDED_SQUARE
+        }
+    }
+}
+
 data class CacheSettingsUiState(
     val selectedLimit: ArtworkCacheLimit = ArtworkCacheLimit.MEDIUM,
     val currentUsageBytes: Long = 0L,

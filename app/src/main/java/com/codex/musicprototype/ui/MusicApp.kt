@@ -88,6 +88,134 @@ private data class TransitionUnderlay(
     val playlistId: Int? = null
 )
 
+private class BottomChromeState(
+    initialIsPlayerRoute: Boolean,
+    initialBottomChromeVisible: Boolean,
+    initialTabsVisible: Boolean,
+    initialMiniPlayerVisible: Boolean,
+    initialSong: Song?
+) {
+    var ready by mutableStateOf(!initialIsPlayerRoute && initialBottomChromeVisible)
+        private set
+    var displayed by mutableStateOf(initialBottomChromeVisible)
+        private set
+    var displayedTabsVisible by mutableStateOf(initialTabsVisible)
+        private set
+    var displayedMiniPlayerVisible by mutableStateOf(initialMiniPlayerVisible)
+        private set
+    var displayedMiniPlayerSong by mutableStateOf(initialSong)
+        private set
+    var heightPx by mutableIntStateOf(0)
+    val offsetPx = Animatable(0f)
+    val alpha = Animatable(1f)
+    private var previousIsPlayerRoute by mutableStateOf(initialIsPlayerRoute)
+
+    suspend fun syncVisibility(
+        isPlayerRoute: Boolean,
+        bottomChromeVisible: Boolean,
+        tabsVisible: Boolean,
+        miniPlayerVisible: Boolean,
+        currentSong: Song?,
+        shouldDelayHide: Boolean,
+        hiddenOffsetPx: Float,
+        revealDelayMs: Long,
+        revealDurationMs: Int
+    ) {
+        if (!bottomChromeVisible) {
+            if (shouldDelayHide && displayed) {
+                alpha.stop()
+                alpha.snapTo(1f)
+                alpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 180)
+                )
+                displayed = false
+                displayedTabsVisible = false
+                displayedMiniPlayerVisible = false
+                displayedMiniPlayerSong = null
+                alpha.snapTo(1f)
+            } else {
+                displayed = false
+                displayedTabsVisible = false
+                displayedMiniPlayerVisible = false
+                displayedMiniPlayerSong = null
+            }
+            ready = false
+        } else if (previousIsPlayerRoute) {
+            displayed = true
+            displayedTabsVisible = tabsVisible
+            displayedMiniPlayerVisible = miniPlayerVisible
+            displayedMiniPlayerSong = currentSong
+            alpha.snapTo(1f)
+            offsetPx.stop()
+            offsetPx.snapTo(
+                heightPx.takeIf { it > 0 }?.toFloat()?.plus(hiddenOffsetPx * 0.12f)
+                    ?: hiddenOffsetPx
+            )
+            delay(revealDelayMs)
+            ready = true
+            offsetPx.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = revealDurationMs)
+            )
+        } else {
+            displayed = true
+            displayedTabsVisible = tabsVisible
+            displayedMiniPlayerVisible = miniPlayerVisible
+            displayedMiniPlayerSong = currentSong
+            alpha.snapTo(1f)
+            ready = true
+            offsetPx.snapTo(0f)
+        }
+        previousIsPlayerRoute = isPlayerRoute
+    }
+
+    fun syncDisplayedContent(
+        isPlayerRoute: Boolean,
+        tabsVisible: Boolean,
+        miniPlayerVisible: Boolean,
+        currentSong: Song?
+    ) {
+        if (isPlayerRoute || !displayed) return
+        displayedTabsVisible = tabsVisible
+        displayedMiniPlayerVisible = miniPlayerVisible
+        displayedMiniPlayerSong = currentSong
+    }
+
+    suspend fun prepareForOverlayOpen(shouldAnimate: Boolean) {
+        if (!shouldAnimate) return
+        ready = false
+        runCatching {
+            offsetPx.stop()
+            offsetPx.snapTo(offsetPx.value.coerceAtLeast(0f))
+            offsetPx.animateTo(
+                targetValue = 48f,
+                animationSpec = tween(
+                    durationMillis = 52,
+                    easing = LinearEasing
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberBottomChromeState(
+    isPlayerRoute: Boolean,
+    bottomChromeVisible: Boolean,
+    tabsVisible: Boolean,
+    miniPlayerVisible: Boolean,
+    currentSong: Song?
+): BottomChromeState = remember {
+    BottomChromeState(
+        initialIsPlayerRoute = isPlayerRoute,
+        initialBottomChromeVisible = bottomChromeVisible,
+        initialTabsVisible = tabsVisible,
+        initialMiniPlayerVisible = miniPlayerVisible,
+        initialSong = currentSong
+    )
+}
+
 @Composable
 fun MusicApp(
     activity: Activity? = null
@@ -115,6 +243,13 @@ fun MusicApp(
     }
     var keepPlayerScreenOn by rememberSaveable {
         mutableStateOf(preferences.getBoolean("keep_player_screen_on", false))
+    }
+    var playerArtworkStyle by rememberSaveable {
+        mutableStateOf(
+            PlayerArtworkStyle.fromStored(
+                preferences.getString("player_artwork_style", PlayerArtworkStyle.ROUNDED_SQUARE.name)
+            )
+        )
     }
     var artworkCacheLimit by rememberSaveable {
         mutableStateOf(
@@ -172,7 +307,6 @@ fun MusicApp(
     var resumePositionMs by remember { mutableStateOf<Long?>(null) }
     var playbackRequestToken by remember { mutableIntStateOf(0) }
     var playerOpenNonce by remember { mutableIntStateOf(0) }
-    var playerOpenInProgress by remember { mutableStateOf(false) }
     var transitionUnderlay by remember { mutableStateOf<TransitionUnderlay?>(null) }
     var handlePlaybackCompletion: (() -> Unit)? = null
     val audioManager = remember {
@@ -306,6 +440,11 @@ fun MusicApp(
         preferences.edit().putBoolean("keep_player_screen_on", enabled).apply()
     }
 
+    fun updatePlayerArtworkStyle(style: PlayerArtworkStyle) {
+        playerArtworkStyle = style
+        preferences.edit().putString("player_artwork_style", style.name).apply()
+    }
+
     fun updateArtworkCacheLimit(limit: ArtworkCacheLimit) {
         artworkCacheLimit = limit
         cacheSettingsState = cacheSettingsState.copy(selectedLimit = limit)
@@ -430,20 +569,18 @@ fun MusicApp(
         currentRoute?.startsWith("settings") != true &&
         currentSong != null
     val bottomChromeVisible = tabsVisible || miniPlayerVisible
-    var bottomChromeReady by remember { mutableStateOf(!isPlayerRoute && bottomChromeVisible) }
-    var bottomChromeDisplayed by remember { mutableStateOf(bottomChromeVisible) }
-    var displayedTabsVisible by remember { mutableStateOf(tabsVisible) }
-    var displayedMiniPlayerVisible by remember { mutableStateOf(miniPlayerVisible) }
-    var displayedMiniPlayerSong by remember { mutableStateOf(currentSong) }
-    var previousIsPlayerRoute by remember { mutableStateOf(isPlayerRoute) }
-    val bottomChromeOffsetPx = remember { Animatable(0f) }
-    val bottomChromeAlpha = remember { Animatable(1f) }
-    var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
+    val bottomChromeState = rememberBottomChromeState(
+        isPlayerRoute = isPlayerRoute,
+        bottomChromeVisible = bottomChromeVisible,
+        tabsVisible = tabsVisible,
+        miniPlayerVisible = miniPlayerVisible,
+        currentSong = currentSong
+    )
     val pageBottomContentPadding = when {
-        tabsVisible && miniPlayerVisible && bottomChromeReady && !isPlayerRoute ->
+        tabsVisible && miniPlayerVisible && bottomChromeState.ready && !isPlayerRoute ->
             bottomTabsHeight + miniPlayerStackReservedHeight
-        tabsVisible && bottomChromeReady && !isPlayerRoute -> bottomTabsHeight
-        miniPlayerVisible && bottomChromeReady && !isPlayerRoute -> miniPlayerSoloReservedHeight
+        tabsVisible && bottomChromeState.ready && !isPlayerRoute -> bottomTabsHeight
+        miniPlayerVisible && bottomChromeState.ready && !isPlayerRoute -> miniPlayerSoloReservedHeight
         else -> 0.dp
     }
     val underlayBottomContentPadding = when {
@@ -485,56 +622,28 @@ fun MusicApp(
         currentRoute,
         bottomChromeVisible,
         tabsVisible,
-        miniPlayerVisible,
-        currentSong?.stableKey
+        miniPlayerVisible
     ) {
-        if (!bottomChromeVisible) {
-            if (shouldDelayBottomChromeHide && bottomChromeDisplayed) {
-                bottomChromeAlpha.stop()
-                bottomChromeAlpha.snapTo(1f)
-                bottomChromeAlpha.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 180)
-                )
-                bottomChromeDisplayed = false
-                displayedTabsVisible = false
-                displayedMiniPlayerVisible = false
-                displayedMiniPlayerSong = null
-                bottomChromeAlpha.snapTo(1f)
-            } else {
-                bottomChromeDisplayed = false
-                displayedTabsVisible = false
-                displayedMiniPlayerVisible = false
-                displayedMiniPlayerSong = null
-            }
-            bottomChromeReady = false
-        } else if (previousIsPlayerRoute) {
-            bottomChromeDisplayed = true
-            displayedTabsVisible = tabsVisible
-            displayedMiniPlayerVisible = miniPlayerVisible
-            displayedMiniPlayerSong = currentSong
-            bottomChromeAlpha.snapTo(1f)
-            bottomChromeOffsetPx.stop()
-            bottomChromeOffsetPx.snapTo(
-                bottomChromeHeightPx.takeIf { it > 0 }?.toFloat()?.plus(bottomChromeHiddenOffsetPx * 0.12f)
-                    ?: bottomChromeHiddenOffsetPx
-            )
-            delay(bottomChromeRevealDelayMs)
-            bottomChromeReady = true
-            bottomChromeOffsetPx.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = bottomChromeRevealDurationMs)
-            )
-        } else {
-            bottomChromeDisplayed = true
-            displayedTabsVisible = tabsVisible
-            displayedMiniPlayerVisible = miniPlayerVisible
-            displayedMiniPlayerSong = currentSong
-            bottomChromeAlpha.snapTo(1f)
-            bottomChromeReady = true
-            bottomChromeOffsetPx.snapTo(0f)
-        }
-        previousIsPlayerRoute = isPlayerRoute
+        bottomChromeState.syncVisibility(
+            isPlayerRoute = isPlayerRoute,
+            bottomChromeVisible = bottomChromeVisible,
+            tabsVisible = tabsVisible,
+            miniPlayerVisible = miniPlayerVisible,
+            currentSong = currentSong,
+            shouldDelayHide = shouldDelayBottomChromeHide,
+            hiddenOffsetPx = bottomChromeHiddenOffsetPx,
+            revealDelayMs = bottomChromeRevealDelayMs,
+            revealDurationMs = bottomChromeRevealDurationMs
+        )
+    }
+
+    LaunchedEffect(currentSong?.stableKey, tabsVisible, miniPlayerVisible, isPlayerRoute) {
+        bottomChromeState.syncDisplayedContent(
+            isPlayerRoute = isPlayerRoute,
+            tabsVisible = tabsVisible,
+            miniPlayerVisible = miniPlayerVisible,
+            currentSong = currentSong
+        )
     }
 
     LaunchedEffect(currentRoute, transitionUnderlay) {
@@ -619,32 +728,15 @@ fun MusicApp(
     }
 
     fun openPlayerFullscreen(song: Song) {
-        if (playerOpenInProgress) return
         currentSongId = song.id
         currentSongSnapshot = song
         playerOpenNonce += 1
         val openNonce = playerOpenNonce
         scope.launch {
-            playerOpenInProgress = true
-            try {
-                transitionUnderlay = currentTransitionUnderlay()
-                if (bottomChromeVisible) {
-                    bottomChromeOffsetPx.stop()
-                    bottomChromeOffsetPx.snapTo(bottomChromeOffsetPx.value.coerceAtLeast(0f))
-                    bottomChromeOffsetPx.animateTo(
-                        targetValue = 48f,
-                        animationSpec = tween(
-                            durationMillis = 52,
-                            easing = LinearEasing
-                        )
-                    )
-                    bottomChromeReady = false
-                }
-                navController.navigate(RootScreen.Player.create(song.id, openNonce)) {
-                    restoreState = false
-                }
-            } finally {
-                playerOpenInProgress = false
+            transitionUnderlay = currentTransitionUnderlay()
+            bottomChromeState.prepareForOverlayOpen(shouldAnimate = bottomChromeVisible)
+            navController.navigate(RootScreen.Player.create(song.id, openNonce)) {
+                restoreState = false
             }
         }
     }
@@ -674,6 +766,15 @@ fun MusicApp(
 
     fun syncPlaybackQueueWithSearchResults() {
         playbackQueue = searchState.results.distinctBy { it.stableKey }
+    }
+
+    fun updatePlaybackSource(sourcePlaylistId: Int) {
+        currentSourcePlaylistId = sourcePlaylistId
+        if (sourcePlaylistId != 0) {
+            syncPlaybackQueueWithPlaylist(sourcePlaylistId)
+        } else {
+            syncPlaybackQueueWithSearchResults()
+        }
     }
 
     fun rememberPlaybackHistory(song: Song) {
@@ -861,14 +962,52 @@ fun MusicApp(
             queuedNextSong = null
         }
         if (sourcePlaylistId != null) {
-            currentSourcePlaylistId = sourcePlaylistId
-            if (sourcePlaylistId != 0) {
-                syncPlaybackQueueWithPlaylist(sourcePlaylistId)
-            } else {
-                syncPlaybackQueueWithSearchResults()
+            updatePlaybackSource(sourcePlaylistId)
+        }
+        val queueSnapshot = playbackQueue.takeIf { it.isNotEmpty() }
+        if (!queueSnapshot.isNullOrEmpty()) {
+            val currentIndex = queueSnapshot.indexOfFirst { it.isSameMedia(song) }.coerceAtLeast(0)
+            val preloadCandidates = buildList<Song> {
+                queueSnapshot.getOrNull((currentIndex + 1) % queueSnapshot.size)
+                    ?.takeUnless { it.isSameMedia(song) }
+                    ?.let(::add)
+                if (queueSnapshot.size > 2) {
+                    queueSnapshot.getOrNull((currentIndex + 2) % queueSnapshot.size)
+                        ?.takeUnless { candidate ->
+                            candidate.isSameMedia(song) || any { it.isSameMedia(candidate) }
+                        }
+                        ?.let(::add)
+                }
+                queueSnapshot.getOrNull((currentIndex - 1).floorMod(queueSnapshot.size))
+                    ?.takeUnless { candidate ->
+                        candidate.isSameMedia(song) || any { it.isSameMedia(candidate) }
+                    }
+                    ?.let(::add)
+            }
+            if (preloadCandidates.isNotEmpty()) {
+                scope.launch {
+                    preloadCandidates.forEach { candidate ->
+                        BiliIntegration.warmPlayableSource(candidate.streamInfo)
+                    }
+                }
             }
         }
         if (song.streamInfo != null) startResolvedPlayback(song, initialPositionMs = resumePositionMs) else startMockPlayback(song)
+    }
+
+    fun playSongAndOpenPlayer(
+        song: Song,
+        sourcePlaylistId: Int? = null,
+        addCurrentToHistory: Boolean = true
+    ) {
+        sourcePlaylistId?.let(::updatePlaybackSource)
+        if (activePlayerSong?.let { song.isSameMedia(it) } != true) {
+            playSong(song, addCurrentToHistory = addCurrentToHistory)
+        } else {
+            currentSongId = song.id
+            currentSongSnapshot = song
+        }
+        openPlayerFullscreen(song)
     }
 
     fun togglePlayback(song: Song) {
@@ -1687,11 +1826,17 @@ fun MusicApp(
                             darkTheme = darkTheme,
                             allowAudioMixing = allowAudioMixing,
                             keepPlayerScreenOn = keepPlayerScreenOn,
+                            playerArtworkStyle = playerArtworkStyle,
                             onBack = { navController.popBackStack() },
                             onToggleAudioMixing = ::updateAllowAudioMixing,
                             onToggleKeepPlayerScreenOn = ::updateKeepPlayerScreenOn,
                             onOpenAppearance = {
                                 navController.navigate(RootScreen.SettingsAppearance.route) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenPlayerArtworkStyle = {
+                                navController.navigate(RootScreen.SettingsPlayback.route) {
                                     launchSingleTop = true
                                 }
                             },
@@ -1705,6 +1850,40 @@ fun MusicApp(
                                     launchSingleTop = true
                                 }
                             }
+                        )
+                    }
+                    composable(
+                        RootScreen.SettingsPlayback.route,
+                        enterTransition = {
+                            slideInHorizontally(
+                                initialOffsetX = { it },
+                                animationSpec = tween(260)
+                            ) + fadeIn(
+                                initialAlpha = 1f,
+                                animationSpec = tween(260)
+                            )
+                        },
+                        exitTransition = {
+                            slideOutHorizontally(
+                                targetOffsetX = { -it / 8 },
+                                animationSpec = tween(220)
+                            )
+                        },
+                        popEnterTransition = {
+                            EnterTransition.None
+                        },
+                        popExitTransition = {
+                            slideOutHorizontally(
+                                targetOffsetX = { it },
+                                animationSpec = tween(260)
+                            )
+                        }
+                    ) {
+                        PlaybackSettingsPage(
+                            darkTheme = darkTheme,
+                            playerArtworkStyle = playerArtworkStyle,
+                            onBack = { navController.popBackStack() },
+                            onArtworkStyleChange = ::updatePlayerArtworkStyle
                         )
                     }
                     composable(
@@ -1869,18 +2048,18 @@ fun MusicApp(
                             bottomContentPadding = pageBottomContentPadding,
                             onBack = { navController.popBackStack() },
                             onPlayAll = {
-                                syncPlaybackQueueWithPlaylist(playlist.id)
                                 playlist.songs.firstOrNull()?.let { firstSong ->
-                                    playSong(firstSong, sourcePlaylistId = playlist.id)
-                                    openPlayerFullscreen(firstSong)
+                                    playSongAndOpenPlayer(
+                                        song = firstSong,
+                                        sourcePlaylistId = playlist.id
+                                    )
                                 }
                             },
                             onPlaySong = { song ->
-                                syncPlaybackQueueWithPlaylist(playlist.id)
-                                if (activePlayerSong?.let { song.isSameMedia(it) } != true) {
-                                    playSong(song, sourcePlaylistId = playlist.id)
-                                }
-                                openPlayerFullscreen(song)
+                                playSongAndOpenPlayer(
+                                    song = song,
+                                    sourcePlaylistId = playlist.id
+                                )
                             },
                             onPlayNext = { song ->
                                 enqueueAsNext(song, preferredPlaylistId = playlist.id)
@@ -1956,6 +2135,8 @@ fun MusicApp(
                             isFavorite = isSongCollected(song),
                             playbackMode = playbackMode,
                             modeHint = modeHintText,
+                            artworkStyle = playerArtworkStyle,
+                            artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
                             darkTheme = darkTheme,
                             onBack = {
                                 currentSongSnapshot = song
@@ -2001,18 +2182,18 @@ fun MusicApp(
                         }
                 }
 
-                if (bottomChromeDisplayed) {
+                if (bottomChromeState.displayed) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .onSizeChanged { bottomChromeHeightPx = it.height }
+                            .onSizeChanged { bottomChromeState.heightPx = it.height }
                             .graphicsLayer {
-                                translationY = bottomChromeOffsetPx.value
-                                alpha = bottomChromeAlpha.value
+                                translationY = bottomChromeState.offsetPx.value
+                                alpha = bottomChromeState.alpha.value
                             }
                     ) {
-                        if (displayedMiniPlayerVisible) {
-                        displayedMiniPlayerSong?.let { song ->
+                        if (bottomChromeState.displayedMiniPlayerVisible) {
+                        bottomChromeState.displayedMiniPlayerSong?.let { song ->
                             MiniPlayer(
                                 song = song,
                                 isPlaying = isPlaying,
@@ -2020,7 +2201,7 @@ fun MusicApp(
                                 darkTheme = darkTheme,
                                 modifier = Modifier
                                     .padding(
-                                        bottom = if (displayedTabsVisible) 0.dp else 4.dp + bottomInset
+                                        bottom = if (bottomChromeState.displayedTabsVisible) 0.dp else 4.dp + bottomInset
                                     ),
                                 onOpenPlayer = { navigateToPlayerSong(song) },
                                 onPlayPause = { togglePlayback(song) },
@@ -2028,7 +2209,7 @@ fun MusicApp(
                             )
                         }
                         }
-                        if (displayedTabsVisible) {
+                        if (bottomChromeState.displayedTabsVisible) {
                             BottomTabs(
                                 navController = navController,
                                 tabs = tabs,

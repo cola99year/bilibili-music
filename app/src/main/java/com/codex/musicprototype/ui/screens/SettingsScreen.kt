@@ -48,10 +48,12 @@ fun SettingsPage(
     darkTheme: Boolean,
     allowAudioMixing: Boolean,
     keepPlayerScreenOn: Boolean,
+    playerArtworkStyle: PlayerArtworkStyle,
     onBack: () -> Unit,
     onToggleAudioMixing: (Boolean) -> Unit,
     onToggleKeepPlayerScreenOn: (Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
+    onOpenPlayerArtworkStyle: () -> Unit,
     onOpenHiddenPlaylists: () -> Unit,
     onOpenCacheSettings: () -> Unit
 ) {
@@ -99,6 +101,13 @@ fun SettingsPage(
                     title = "外观",
                     subtitle = "深色、浅色、跟随系统",
                     onClick = onOpenAppearance
+                )
+                BoardDivider(darkTheme = darkTheme)
+                SettingsEntryBoardRow(
+                    darkTheme = darkTheme,
+                    title = "播放器样式",
+                    subtitle = playerArtworkStyle.label,
+                    onClick = onOpenPlayerArtworkStyle
                 )
                 BoardDivider(darkTheme = darkTheme)
                 SettingsEntryBoardRow(
@@ -210,6 +219,57 @@ private fun SettingsToggleCard(
             checked = checked,
             onCheckedChange = onCheckedChange
         )
+    }
+}
+
+@Composable
+fun PlaybackSettingsPage(
+    darkTheme: Boolean,
+    playerArtworkStyle: PlayerArtworkStyle,
+    onBack: () -> Unit,
+    onArtworkStyleChange: (PlayerArtworkStyle) -> Unit
+) {
+    GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(16.dp)
+        ) {
+            TopSettingsHeader(title = "播放器样式", darkTheme = darkTheme, onBack = onBack)
+            Spacer(modifier = Modifier.height(8.dp))
+            PlayerArtworkStyle.entries.forEach { style ->
+                val selected = playerArtworkStyle == style
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (darkTheme) Zinc800 else Color.White)
+                        .clickable { onArtworkStyleChange(style) }
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = style.label,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = style.description,
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                    }
+                    Text(
+                        text = if (selected) "当前" else "",
+                        color = if (darkTheme) Emerald400 else Pink500,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+        }
     }
 }
 

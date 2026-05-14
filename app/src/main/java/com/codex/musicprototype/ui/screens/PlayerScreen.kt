@@ -1,6 +1,8 @@
 package com.codex.musicprototype
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -51,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,25 +63,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.codex.musicprototype.ui.theme.Emerald400
-import com.codex.musicprototype.ui.theme.Emerald900
 import com.codex.musicprototype.ui.theme.Pink500
 import com.codex.musicprototype.ui.theme.Zinc400
-import com.codex.musicprototype.ui.theme.Zinc700
 import com.codex.musicprototype.ui.theme.Zinc800
 import com.codex.musicprototype.ui.theme.Zinc900
-import com.codex.musicprototype.ui.theme.Zinc950
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -111,6 +116,8 @@ fun PlayerPage(
     isFavorite: Boolean,
     playbackMode: PlaybackMode,
     modeHint: String?,
+    artworkStyle: PlayerArtworkStyle,
+    artworkRotationDegrees: Float,
     darkTheme: Boolean,
     onBack: () -> Unit,
     onOpenSource: () -> Unit,
@@ -124,6 +131,42 @@ fun PlayerPage(
     BackHandler(onBack = onBack)
 
     val elapsed = (song.durationSeconds * progress).toInt()
+    val artworkPalette = rememberPlayerArtworkPalette(song.coverUrl, darkTheme)
+    val backgroundTop by animateColorAsState(
+        targetValue = artworkPalette.backgroundTop,
+        animationSpec = tween(durationMillis = 850),
+        label = "playerBackgroundTop"
+    )
+    val backgroundMid by animateColorAsState(
+        targetValue = artworkPalette.backgroundMid,
+        animationSpec = tween(durationMillis = 850),
+        label = "playerBackgroundMid"
+    )
+    val backgroundBottom by animateColorAsState(
+        targetValue = artworkPalette.backgroundBottom,
+        animationSpec = tween(durationMillis = 850),
+        label = "playerBackgroundBottom"
+    )
+    val accentColor by animateColorAsState(
+        targetValue = artworkPalette.accent,
+        animationSpec = tween(durationMillis = 850),
+        label = "playerAccent"
+    )
+    val glowColor by animateColorAsState(
+        targetValue = artworkPalette.glow,
+        animationSpec = tween(durationMillis = 850),
+        label = "playerGlow"
+    )
+    val primaryContentColor by animateColorAsState(
+        targetValue = artworkPalette.primaryContent,
+        animationSpec = tween(durationMillis = 650),
+        label = "playerPrimaryContent"
+    )
+    val secondaryContentColor by animateColorAsState(
+        targetValue = artworkPalette.secondaryContent,
+        animationSpec = tween(durationMillis = 650),
+        label = "playerSecondaryContent"
+    )
     val titleScrollState = rememberScrollState()
     var titleOverflow by remember(song.title) { mutableStateOf(false) }
 
@@ -148,11 +191,7 @@ fun PlayerPage(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = if (darkTheme) {
-                        listOf(Emerald900, Zinc900, Zinc950)
-                    } else {
-                        listOf(Color(0xFFE8B2D3), Color(0xFFF0E0EA), Color(0xFFF2DDE8))
-                    }
+                    colors = listOf(backgroundTop, backgroundMid, backgroundBottom)
                 )
             )
     ) {
@@ -186,6 +225,44 @@ fun PlayerPage(
         val secondaryIconSize = if (compactWindow) 25.dp else 28.dp
         val skipButtonSize = if (compactWindow) 58.dp else 66.dp
         val skipIconSize = if (compactWindow) 32.dp else 36.dp
+        val glowRadiusPx = with(density) { (coverSize * 1.18f).toPx() }
+        val glowCenterX = with(density) { layoutWidth.toPx() / 2f }
+        val glowCenterY = with(density) { (layoutHeight * if (compactWindow) 0.20f else 0.26f).toPx() }
+        val primaryControlGradient = remember(accentColor, backgroundTop) {
+            listOf(
+                accentColor.copy(alpha = 0.94f),
+                blendColors(accentColor, backgroundTop, 0.24f)
+            )
+        }
+        val favoriteTint = if (isFavorite) accentColor else secondaryContentColor
+
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = if (darkTheme) 0.54f else 0.42f),
+                            Color.Transparent
+                        ),
+                        center = Offset(glowCenterX, glowCenterY),
+                        radius = glowRadiusPx
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            backgroundBottom.copy(alpha = if (darkTheme) 0.18f else 0.10f),
+                            backgroundBottom.copy(alpha = if (darkTheme) 0.42f else 0.24f)
+                        )
+                    )
+                )
+        )
 
         Column(
             modifier = Modifier
@@ -201,11 +278,19 @@ fun PlayerPage(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(CollapseArrowIcon, contentDescription = "收起播放器")
+                    Icon(
+                        CollapseArrowIcon,
+                        contentDescription = "收起播放器",
+                        tint = primaryContentColor
+                    )
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(onClick = onOpenSource) {
-                    Icon(Icons.Default.OpenInNew, contentDescription = "打开原视频")
+                    Icon(
+                        Icons.Default.OpenInNew,
+                        contentDescription = "打开原视频",
+                        tint = primaryContentColor
+                    )
                 }
             }
             if (!compactWindow) {
@@ -218,23 +303,14 @@ fun PlayerPage(
                         .verticalScroll(rememberScrollState())
                 ) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .size(coverSize)
-                            .shadow(22.dp, RoundedCornerShape(percent = 9))
-                            .clip(RoundedCornerShape(percent = 9))
-                            .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SongArtwork(
-                            coverUrl = song.coverUrl,
-                            darkTheme = darkTheme,
-                            modifier = Modifier.fillMaxSize(),
-                            shape = RoundedCornerShape(percent = 9),
-                            iconSize = (coverSize * 0.45f).coerceIn(96.dp, 150.dp)
-                        )
-                    }
+                    PlayerArtworkHero(
+                        song = song,
+                        darkTheme = darkTheme,
+                        artworkStyle = artworkStyle,
+                        artworkRotationDegrees = artworkRotationDegrees,
+                        coverSize = coverSize,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
                     Spacer(modifier = Modifier.height(sectionSpacing))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -255,7 +331,7 @@ fun PlayerPage(
                                 fontSize = 16.sp,
                                 lineHeight = titleLineHeight,
                                 fontWeight = FontWeight.Medium,
-                                color = if (darkTheme) MaterialTheme.colorScheme.onSurface else Color(0xFF1F1F24),
+                                color = primaryContentColor,
                                 maxLines = Int.MAX_VALUE,
                                 overflow = TextOverflow.Clip,
                                 onTextLayout = { layoutResult ->
@@ -268,7 +344,7 @@ fun PlayerPage(
                             text = song.artist,
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (darkTheme) Zinc400 else Color(0xFF7B7B82),
+                            color = secondaryContentColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -283,22 +359,13 @@ fun PlayerPage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(coverSize)
-                            .shadow(22.dp, RoundedCornerShape(percent = 9))
-                            .clip(RoundedCornerShape(percent = 9))
-                            .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SongArtwork(
-                            coverUrl = song.coverUrl,
-                            darkTheme = darkTheme,
-                            modifier = Modifier.fillMaxSize(),
-                            shape = RoundedCornerShape(percent = 9),
-                            iconSize = (coverSize * 0.45f).coerceIn(96.dp, 150.dp)
-                        )
-                    }
+                    PlayerArtworkHero(
+                        song = song,
+                        darkTheme = darkTheme,
+                        artworkStyle = artworkStyle,
+                        artworkRotationDegrees = artworkRotationDegrees,
+                        coverSize = coverSize
+                    )
                     Spacer(modifier = Modifier.height(24.dp))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -319,7 +386,7 @@ fun PlayerPage(
                                 fontSize = 16.sp,
                                 lineHeight = titleLineHeight,
                                 fontWeight = FontWeight.Medium,
-                                color = if (darkTheme) MaterialTheme.colorScheme.onSurface else Color(0xFF1F1F24),
+                                color = primaryContentColor,
                                 maxLines = Int.MAX_VALUE,
                                 overflow = TextOverflow.Clip,
                                 onTextLayout = { layoutResult ->
@@ -332,7 +399,7 @@ fun PlayerPage(
                             text = song.artist,
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (darkTheme) Zinc400 else Color(0xFF7B7B82),
+                            color = secondaryContentColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -346,9 +413,9 @@ fun PlayerPage(
                 onValueChange = onProgressChange,
                 modifier = Modifier.fillMaxWidth(),
                 colors = SliderDefaults.colors(
-                    thumbColor = if (darkTheme) Emerald400 else Pink500,
-                    activeTrackColor = if (darkTheme) Emerald400 else Pink500,
-                    inactiveTrackColor = if (darkTheme) Zinc700 else Color(0xFFD9DDE5)
+                    thumbColor = accentColor,
+                    activeTrackColor = accentColor,
+                    inactiveTrackColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.30f else 0.24f)
                 )
             )
             Row(
@@ -357,12 +424,12 @@ fun PlayerPage(
             ) {
                 Text(
                     text = formatTime(elapsed),
-                    color = if (darkTheme) Zinc400 else Color(0xFF9A9AA2),
+                    color = secondaryContentColor,
                     fontSize = 12.sp
                 )
                 Text(
                     text = formatTime(song.durationSeconds),
-                    color = if (darkTheme) Zinc400 else Color(0xFF9A9AA2),
+                    color = secondaryContentColor,
                     fontSize = 12.sp
                 )
             }
@@ -383,6 +450,7 @@ fun PlayerPage(
                         darkTheme = darkTheme,
                         buttonSize = secondaryButtonSize,
                         iconSize = secondaryIconSize,
+                        tint = secondaryContentColor,
                         onClick = onTogglePlaybackMode
                     )
                 }
@@ -392,6 +460,7 @@ fun PlayerPage(
                         darkTheme = darkTheme,
                         buttonSize = skipButtonSize,
                         iconSize = skipIconSize,
+                        tint = secondaryContentColor,
                         onClick = onPrev
                     )
                 }
@@ -399,6 +468,8 @@ fun PlayerPage(
                     PrimaryControl(
                         icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         darkTheme = darkTheme,
+                        gradientColors = primaryControlGradient,
+                        iconTint = if (darkTheme) Color.White else primaryContentColor,
                         onClick = onPlayPause
                     )
                 }
@@ -408,6 +479,7 @@ fun PlayerPage(
                         darkTheme = darkTheme,
                         buttonSize = skipButtonSize,
                         iconSize = skipIconSize,
+                        tint = secondaryContentColor,
                         onClick = onNext
                     )
                 }
@@ -419,7 +491,7 @@ fun PlayerPage(
                         Icon(
                             imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = "管理 B 站收藏夹",
-                            tint = if (isFavorite) Pink500 else if (darkTheme) Zinc400 else Color(0xFF8B8B92),
+                            tint = favoriteTint,
                             modifier = Modifier.size(if (compactWindow) 28.dp else 30.dp)
                         )
                     }
@@ -428,6 +500,105 @@ fun PlayerPage(
         }
     }
 }
+
+@Composable
+private fun PlayerArtworkHero(
+    song: Song,
+    darkTheme: Boolean,
+    artworkStyle: PlayerArtworkStyle,
+    artworkRotationDegrees: Float,
+    coverSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    when (artworkStyle) {
+        PlayerArtworkStyle.ROUNDED_SQUARE -> Box(
+            modifier = modifier
+                .size(coverSize)
+                .shadow(22.dp, RoundedCornerShape(percent = 9))
+                .clip(RoundedCornerShape(percent = 9))
+                .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
+            contentAlignment = Alignment.Center
+        ) {
+            SongArtwork(
+                coverUrl = song.coverUrl,
+                darkTheme = darkTheme,
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(percent = 9),
+                iconSize = (coverSize * 0.45f).coerceIn(96.dp, 150.dp)
+            )
+        }
+
+        PlayerArtworkStyle.ROTATING_DISC -> RotatingPlayerArtworkHero(
+            song = song,
+            darkTheme = darkTheme,
+            rotationDegrees = artworkRotationDegrees,
+            coverSize = coverSize,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun RotatingPlayerArtworkHero(
+    song: Song,
+    darkTheme: Boolean,
+    rotationDegrees: Float,
+    coverSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(coverSize)
+            .shadow(28.dp, CircleShape)
+            .clip(CircleShape)
+            .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
+        contentAlignment = Alignment.Center
+    ) {
+        SongArtwork(
+            coverUrl = song.coverUrl,
+            darkTheme = darkTheme,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { rotationZ = rotationDegrees },
+            shape = CircleShape,
+            iconSize = (coverSize * 0.40f).coerceIn(88.dp, 144.dp)
+        )
+    }
+}
+
+@Composable
+private fun rememberPlayerArtworkPalette(
+    coverUrl: String?,
+    darkTheme: Boolean
+): PlayerArtworkPalette {
+    val context = LocalContext.current
+    val imageLoader = LocalArtworkImageLoader.current
+    return produceState(
+        initialValue = PlayerArtworkPalette.fallback(darkTheme),
+        key1 = coverUrl,
+        key2 = darkTheme,
+        key3 = imageLoader
+    ) {
+        value = ArtworkPaletteProvider.playerPalette(
+            context = context,
+            imageLoader = imageLoader,
+            coverUrl = coverUrl,
+            darkTheme = darkTheme
+        )
+    }.value
+}
+
+private fun blendColors(
+    first: Color,
+    second: Color,
+    ratio: Float
+): Color = Color(
+    androidx.core.graphics.ColorUtils.blendARGB(
+        first.toArgb(),
+        second.toArgb(),
+        ratio.coerceIn(0f, 1f)
+    )
+)
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
