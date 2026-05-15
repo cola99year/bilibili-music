@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,6 +78,7 @@ fun MyPage(
     playlists: List<Playlist>,
     hiddenPlaylistIds: Collection<Int>,
     loginState: LoginUiState,
+    showLoginStatus: Boolean,
     bottomContentPadding: Dp = 0.dp,
     onStartQrLogin: () -> Unit,
     onStartWebLogin: () -> Unit,
@@ -197,6 +199,32 @@ fun MyPage(
                 }
             }
             item("profileSpacer") { Spacer(modifier = Modifier.height(16.dp)) }
+            if (showLoginStatus) {
+                item("loginStatus") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (darkTheme) Zinc800 else Color.White)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (loginState.isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = if (darkTheme) Emerald400 else Pink500
+                            )
+                        }
+                        Text(
+                            text = loginState.statusText,
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                    }
+                }
+                item("loginStatusSpacer") { Spacer(modifier = Modifier.height(14.dp)) }
+            }
             if (loginState.userName == null) {
                 item("loginActions") {
                     Row(
@@ -355,7 +383,7 @@ private fun PlaylistCollectionRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         SongArtwork(
-            coverUrl = playlist.songs.firstOrNull()?.coverUrl,
+            coverUrl = playlist.coverUrl ?: playlist.songs.firstOrNull()?.coverUrl,
             darkTheme = darkTheme,
             modifier = Modifier.size(52.dp),
             shape = RoundedCornerShape(percent = 9),

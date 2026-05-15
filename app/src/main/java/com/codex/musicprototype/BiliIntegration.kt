@@ -61,6 +61,12 @@ data class BiliAudioQualityOption(
     val bandwidth: Int
 )
 
+data class BiliChapter(
+    val title: String,
+    val startMillis: Long,
+    val endMillis: Long? = null
+)
+
 data class BiliQrLoginPayload(
     val loginUrl: String,
     val qrKey: String,
@@ -87,8 +93,8 @@ private data class HttpResponse(
 )
 
 private data class CachedPlayableEntry(
-    val key: String,
-    val source: BiliPlayableSource
+    val source: BiliPlayableSource,
+    val cachedAtMillis: Long
 )
 
 private object BiliCookieStore {
@@ -135,10 +141,12 @@ private object BiliCookieStore {
 
 object BiliIntegration {
     private val cidCache = linkedMapOf<String, Long>()
-    private val playableSourceCache = linkedMapOf<String, BiliPlayableSource>()
+    private val playableSourceCache = linkedMapOf<String, CachedPlayableEntry>()
     private val playableOptionsCache = linkedMapOf<String, List<BiliAudioQualityOption>>()
+    private val chapterCache = linkedMapOf<String, List<BiliChapter>>()
     private val playableSourceInFlight = linkedMapOf<String, CompletableDeferred<BiliPlayableSource>>()
     private val playableSourceLock = Any()
+    private const val PLAYABLE_SOURCE_CACHE_TTL_MS = 10 * 60 * 1000L
 
     fun webLoginUrl(): String = "https://passport.bilibili.com/h5-app/passport/login"
 
@@ -285,18 +293,32 @@ object BiliIntegration {
                 val mediaId = folder.optLong("id")
                 val title = folder.optString("title").ifBlank { "B站收藏夹" }
                 val totalCount = folder.optInt("media_count").takeIf { it >= 0 } ?: 0
-                val songs = loadFavoriteFolderSongs(mediaId)
                 add(
                     Playlist(
                         id = safeNegativeId(mediaId),
                         name = title,
-                        songs = songs,
+                        songs = emptyList(),
+                        coverUrl = extractPlaylistCover(folder),
                         remoteMediaId = mediaId,
-                        totalCount = totalCount.coerceAtLeast(songs.size)
+                        totalCount = totalCount,
+                        isLoaded = false
                     )
                 )
             }
         }
+    }
+
+    suspend fun loadFavoritePlaylistDetails(playlist: Playlist): Playlist = withContext(Dispatchers.IO) {
+        val mediaId = playlist.remoteMediaId ?: return@withContext playlist
+        val songs = loadFavoriteFolderSongs(mediaId)
+        playlist.copy(
+            songs = songs,
+            coverUrl = songs.firstOrNull()?.coverUrl ?: playlist.coverUrl,
+            totalCount = playlist.totalCount.coerceAtLeast(songs.size),
+            isLoaded = true,
+            isLoading = false,
+            loadError = null
+        )
     }
 
     suspend fun addSongToFavoriteFolder(playlist: Playlist, song: Song): Playlist = withContext(Dispatchers.IO) {
@@ -314,7 +336,11 @@ object BiliIntegration {
         val refreshedSongs = loadFavoriteFolderSongs(mediaId)
         playlist.copy(
             songs = refreshedSongs,
-            totalCount = (playlist.totalCount + 1).coerceAtLeast(refreshedSongs.size)
+            coverUrl = refreshedSongs.firstOrNull()?.coverUrl ?: playlist.coverUrl,
+            totalCount = (playlist.totalCount + 1).coerceAtLeast(refreshedSongs.size),
+            isLoaded = true,
+            isLoading = false,
+            loadError = null
         )
     }
 
@@ -333,7 +359,11 @@ object BiliIntegration {
         val refreshedSongs = loadFavoriteFolderSongs(mediaId)
         playlist.copy(
             songs = refreshedSongs,
-            totalCount = (playlist.totalCount - 1).coerceAtLeast(refreshedSongs.size).coerceAtLeast(0)
+            coverUrl = refreshedSongs.firstOrNull()?.coverUrl ?: playlist.coverUrl,
+            totalCount = (playlist.totalCount - 1).coerceAtLeast(refreshedSongs.size).coerceAtLeast(0),
+            isLoaded = true,
+            isLoading = false,
+            loadError = null
         )
     }
 
@@ -394,11 +424,17 @@ object BiliIntegration {
     ): BiliPlayableSource = withContext(Dispatchers.IO) {
         val cid = streamInfo.cid ?: resolveCid(streamInfo.bvid)
         val cacheKey = "${streamInfo.bvid}:$cid:${preferredQualityKey.orEmpty()}"
-        playableSourceCache[cacheKey]?.let { return@withContext it }
+        playableSourceCache[cacheKey]
+            ?.takeIf { System.currentTimeMillis() - it.cachedAtMillis <= PLAYABLE_SOURCE_CACHE_TTL_MS }
+            ?.let { return@withContext it.source }
+            ?: playableSourceCache.remove(cacheKey)
         val (deferred, shouldResolve) = synchronized(playableSourceLock) {
-            playableSourceCache[cacheKey]?.let { cached ->
-                return@synchronized CompletableDeferred(cached) to false
-            }
+            playableSourceCache[cacheKey]
+                ?.takeIf { System.currentTimeMillis() - it.cachedAtMillis <= PLAYABLE_SOURCE_CACHE_TTL_MS }
+                ?.let { cached ->
+                    return@synchronized CompletableDeferred(cached.source) to false
+                }
+                ?: playableSourceCache.remove(cacheKey)
             playableSourceInFlight[cacheKey]?.let { inFlight ->
                 return@synchronized inFlight to false
             }
@@ -459,6 +495,44 @@ object BiliIntegration {
     suspend fun warmPlayableSource(streamInfo: BiliStreamInfo?) = withContext(Dispatchers.IO) {
         if (streamInfo == null) return@withContext
         runCatching { resolvePlayableSource(streamInfo) }
+    }
+
+    suspend fun getChapters(streamInfo: BiliStreamInfo): List<BiliChapter> = withContext(Dispatchers.IO) {
+        val cid = streamInfo.cid ?: resolveCid(streamInfo.bvid)
+        val cacheKey = "${streamInfo.bvid}:$cid"
+        chapterCache[cacheKey]?.let { return@withContext it }
+        val response = getJson(
+            url = "https://api.bilibili.com/x/player/v2?bvid=${streamInfo.bvid}&cid=$cid",
+            referer = "https://www.bilibili.com/video/${streamInfo.bvid}"
+        )
+        val chapters = requireData(response)
+            .optJSONArray("view_points")
+            ?.let(::parseChapters)
+            .orEmpty()
+        cacheChapters(cacheKey, chapters)
+        chapters
+    }
+
+    fun invalidatePlayableCaches(streamInfo: BiliStreamInfo?) {
+        val bvid = streamInfo?.bvid?.takeIf { it.isNotBlank() } ?: return
+        synchronized(playableSourceLock) {
+            playableSourceCache.keys
+                .filter { it.startsWith("$bvid:") }
+                .toList()
+                .forEach(playableSourceCache::remove)
+            playableSourceInFlight.keys
+                .filter { it.startsWith("$bvid:") }
+                .toList()
+                .forEach(playableSourceInFlight::remove)
+        }
+        playableOptionsCache.keys
+            .filter { it.startsWith("$bvid:") }
+            .toList()
+            .forEach(playableOptionsCache::remove)
+        chapterCache.keys
+            .filter { it.startsWith("$bvid:") }
+            .toList()
+            .forEach(chapterCache::remove)
     }
 
     private fun resolveCid(bvid: String): Long {
@@ -683,6 +757,28 @@ object BiliIntegration {
         }
     }
 
+    private fun extractPlaylistCover(folder: JSONObject): String? {
+        val directCandidates = listOf(
+            folder.optString("cover"),
+            folder.optString("cover_url"),
+            folder.optString("cover_img")
+        )
+        directCandidates.firstNotNullOfOrNull(::normalizeCover)?.let { return it }
+
+        val previewArrays = listOf(
+            folder.optJSONArray("medias"),
+            folder.optJSONArray("media_list")
+        )
+        previewArrays.forEach { array ->
+            val firstItem = array?.optJSONObject(0) ?: return@forEach
+            listOf(
+                firstItem.optString("cover"),
+                firstItem.optString("pic")
+            ).firstNotNullOfOrNull(::normalizeCover)?.let { return it }
+        }
+        return null
+    }
+
     private fun buildWbiSignedUrl(
         path: String,
         params: LinkedHashMap<String, String>
@@ -744,7 +840,10 @@ object BiliIntegration {
             val firstKey = playableSourceCache.entries.firstOrNull()?.key
             if (firstKey != null) playableSourceCache.remove(firstKey)
         }
-        playableSourceCache[key] = source
+        playableSourceCache[key] = CachedPlayableEntry(
+            source = source,
+            cachedAtMillis = System.currentTimeMillis()
+        )
     }
 
     private fun cachePlayableOptions(key: String, options: List<BiliAudioQualityOption>) {
@@ -753,6 +852,14 @@ object BiliIntegration {
             if (firstKey != null) playableOptionsCache.remove(firstKey)
         }
         playableOptionsCache[key] = options
+    }
+
+    private fun cacheChapters(key: String, chapters: List<BiliChapter>) {
+        if (chapterCache.size >= 64) {
+            val firstKey = chapterCache.entries.firstOrNull()?.key
+            if (firstKey != null) chapterCache.remove(firstKey)
+        }
+        chapterCache[key] = chapters
     }
 
     private data class SelectedAudio(
@@ -807,5 +914,24 @@ object BiliIntegration {
             },
             bandwidth = audio.bandwidth
         )
+    }
+
+    private fun parseChapters(viewPoints: JSONArray): List<BiliChapter> {
+        return buildList {
+            for (index in 0 until viewPoints.length()) {
+                val item = viewPoints.optJSONObject(index) ?: continue
+                val title = item.optString("content").ifBlank { item.optString("title") }.trim()
+                val startSeconds = item.optLong("from").takeIf { it >= 0L } ?: continue
+                val endSeconds = item.optLong("to").takeIf { it > startSeconds }
+                if (title.isBlank()) continue
+                add(
+                    BiliChapter(
+                        title = title,
+                        startMillis = startSeconds * 1000L,
+                        endMillis = endSeconds?.times(1000L)
+                    )
+                )
+            }
+        }
     }
 }

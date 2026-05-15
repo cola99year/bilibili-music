@@ -29,12 +29,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -120,7 +122,11 @@ fun PlayerPage(
     artworkRotationDegrees: Float,
     darkTheme: Boolean,
     onBack: () -> Unit,
-    onOpenSource: () -> Unit,
+    chapters: List<BiliChapter>,
+    chaptersLoading: Boolean,
+    playQueue: List<Song>,
+    onSelectChapter: (BiliChapter) -> Unit,
+    onSelectQueueSong: (Song) -> Unit,
     onToggleFavorite: () -> Unit,
     onProgressChange: (Float) -> Unit,
     onPlayPause: () -> Unit,
@@ -167,8 +173,31 @@ fun PlayerPage(
         animationSpec = tween(durationMillis = 650),
         label = "playerSecondaryContent"
     )
+    val sheetContainerColor = blendColors(
+        backgroundBottom,
+        if (darkTheme) Color(0xFF121418) else Color.White,
+        if (darkTheme) 0.84f else 0.93f
+    )
+    val sheetIsLight = androidx.core.graphics.ColorUtils.calculateLuminance(sheetContainerColor.toArgb()) > 0.52
+    val sheetPrimaryContentColor = if (sheetIsLight) {
+        blendColors(sheetContainerColor, Color.Black, 0.88f)
+    } else {
+        Color.White.copy(alpha = 0.96f)
+    }
+    val sheetSecondaryContentColor = if (sheetIsLight) {
+        blendColors(sheetContainerColor, Color.Black, 0.58f)
+    } else {
+        Color.White.copy(alpha = 0.72f)
+    }
+    val sheetAccentColor = if (sheetIsLight) {
+        blendColors(accentColor, Color.Black, 0.36f)
+    } else {
+        blendColors(accentColor, Color.White, 0.08f)
+    }
     val titleScrollState = rememberScrollState()
     var titleOverflow by remember(song.title) { mutableStateOf(false) }
+    var showChapterSheet by remember(song.stableKey) { mutableStateOf(false) }
+    var showQueueSheet by remember(song.stableKey) { mutableStateOf(false) }
 
     LaunchedEffect(song.title, titleOverflow, titleScrollState.maxValue) {
         if (!titleOverflow) {
@@ -229,10 +258,10 @@ fun PlayerPage(
         val glowCenterX = with(density) { layoutWidth.toPx() / 2f }
         val glowCenterY = with(density) { (layoutHeight * if (compactWindow) 0.20f else 0.26f).toPx() }
         val favoriteTint = if (isFavorite) accentColor else secondaryContentColor
-        val progressTrackColor = primaryContentColor.copy(alpha = 0.96f)
-        val progressInactiveColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.30f else 0.24f)
-        val progressTimeColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.92f else 0.88f)
-        val primaryControlContainerColor = primaryContentColor.copy(alpha = 0.98f)
+    val progressTrackColor = primaryContentColor.copy(alpha = 0.96f)
+    val progressInactiveColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.30f else 0.24f)
+    val progressTimeColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.92f else 0.88f)
+    val primaryControlContainerColor = primaryContentColor.copy(alpha = 0.98f)
         val primaryControlIconTint = if (
             androidx.core.graphics.ColorUtils.calculateLuminance(primaryControlContainerColor.toArgb()) > 0.5
         ) {
@@ -295,10 +324,10 @@ fun PlayerPage(
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = onOpenSource) {
+                IconButton(onClick = { showChapterSheet = true }) {
                     Icon(
-                        Icons.Default.OpenInNew,
-                        contentDescription = "打开原视频",
+                        Icons.Default.Menu,
+                        contentDescription = "查看章节",
                         tint = primaryContentColor
                     )
                 }
@@ -418,6 +447,18 @@ fun PlayerPage(
             }
 
             Spacer(modifier = Modifier.height(if (compactWindow) 4.dp else 8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                IconButton(onClick = { showQueueSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Default.PlaylistPlay,
+                        contentDescription = "查看播放列表",
+                        tint = secondaryContentColor
+                    )
+                }
+            }
             Slider(
                 value = progress.coerceIn(0f, 1f),
                 onValueChange = onProgressChange,
@@ -508,6 +549,41 @@ fun PlayerPage(
                 }
             }
         }
+    }
+
+    if (showChapterSheet) {
+        ChapterBottomSheet(
+            chapters = chapters,
+            chaptersLoading = chaptersLoading,
+            currentPositionMillis = elapsed * 1000L,
+            primaryContentColor = sheetPrimaryContentColor,
+            secondaryContentColor = sheetSecondaryContentColor,
+            accentColor = sheetAccentColor,
+            sheetContainerColor = sheetContainerColor,
+            darkTheme = darkTheme,
+            onDismiss = { showChapterSheet = false },
+            onSelectChapter = { chapter ->
+                showChapterSheet = false
+                onSelectChapter(chapter)
+            }
+        )
+    }
+
+    if (showQueueSheet) {
+        QueueBottomSheet(
+            queue = playQueue,
+            currentSong = song,
+            primaryContentColor = sheetPrimaryContentColor,
+            secondaryContentColor = sheetSecondaryContentColor,
+            accentColor = sheetAccentColor,
+            sheetContainerColor = sheetContainerColor,
+            darkTheme = darkTheme,
+            onDismiss = { showQueueSheet = false },
+            onSelectSong = { selected ->
+                showQueueSheet = false
+                onSelectQueueSong(selected)
+            }
+        )
     }
 }
 
@@ -615,6 +691,201 @@ private fun blendColors(
         ratio.coerceIn(0f, 1f)
     )
 )
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun ChapterBottomSheet(
+    chapters: List<BiliChapter>,
+    chaptersLoading: Boolean,
+    currentPositionMillis: Long,
+    primaryContentColor: Color,
+    secondaryContentColor: Color,
+    accentColor: Color,
+    sheetContainerColor: Color,
+    darkTheme: Boolean,
+    onDismiss: () -> Unit,
+    onSelectChapter: (BiliChapter) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetContainerColor,
+        scrimColor = Color.Transparent,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "章节",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryContentColor
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            when {
+                chaptersLoading -> {
+                    Text(
+                        text = "正在读取章节…",
+                        color = secondaryContentColor
+                    )
+                }
+
+                chapters.isEmpty() -> {
+                    Text(
+                        text = "当前视频没有可切换的章节",
+                        color = secondaryContentColor
+                    )
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.Top
+                    ) {
+                        items(chapters, key = { it.title + it.startMillis }) { chapter ->
+                            val isCurrent = currentPositionMillis >= chapter.startMillis &&
+                                (chapter.endMillis == null || currentPositionMillis < chapter.endMillis)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectChapter(chapter) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = chapter.title,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isCurrent) accentColor else primaryContentColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = formatTime((chapter.startMillis / 1000L).toInt()),
+                                            fontSize = 12.sp,
+                                            color = secondaryContentColor
+                                        )
+                                    }
+                                    if (isCurrent) {
+                                        Text(
+                                            text = "当前",
+                                            color = accentColor,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(
+                                    color = secondaryContentColor.copy(alpha = if (darkTheme) 0.16f else 0.12f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun QueueBottomSheet(
+    queue: List<Song>,
+    currentSong: Song,
+    primaryContentColor: Color,
+    secondaryContentColor: Color,
+    accentColor: Color,
+    sheetContainerColor: Color,
+    darkTheme: Boolean,
+    onDismiss: () -> Unit,
+    onSelectSong: (Song) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetContainerColor,
+        scrimColor = Color.Transparent,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "播放列表",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryContentColor
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            if (queue.isEmpty()) {
+                Text(
+                    text = "当前没有可显示的播放队列",
+                    color = secondaryContentColor
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.Top
+                ) {
+                    items(queue, key = { it.stableKey }) { queuedSong ->
+                        val isCurrent = queuedSong.isSameMedia(currentSong)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectSong(queuedSong) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = queuedSong.title,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isCurrent) accentColor else primaryContentColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = queuedSong.artist,
+                                        fontSize = 12.sp,
+                                        color = secondaryContentColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isCurrent) {
+                                    Text(
+                                        text = "当前",
+                                        color = accentColor,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                color = secondaryContentColor.copy(alpha = if (darkTheme) 0.16f else 0.12f)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+    }
+}
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)

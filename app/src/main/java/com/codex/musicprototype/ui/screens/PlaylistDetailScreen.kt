@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ fun PlaylistDetailPage(
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onPlaySong: (Song) -> Unit,
+    onRetryLoad: () -> Unit,
     onPlayNext: (Song) -> Unit,
     onBatchRemove: (List<Song>) -> Unit,
     onScrollSnapshotChange: (ListScrollSnapshot) -> Unit = {}
@@ -200,6 +202,60 @@ fun PlaylistDetailPage(
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
+        if (playlist.isLoading && playlist.songs.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = if (darkTheme) Emerald400 else Pink500
+                    )
+                    Text(
+                        text = "正在读取收藏夹歌曲…",
+                        color = if (darkTheme) Zinc400 else Color(0xFF7B7B82)
+                    )
+                }
+            }
+            return
+        }
+        if (!playlist.loadError.isNullOrBlank() && playlist.songs.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = playlist.loadError,
+                        color = if (darkTheme) Zinc400 else Color(0xFF7B7B82)
+                    )
+                    Text(
+                        text = "点此重试",
+                        color = if (darkTheme) Emerald400 else Pink500,
+                        modifier = Modifier.clickable { onRetryLoad() }
+                    )
+                }
+            }
+            return
+        }
+        if (playlist.isLoaded && playlist.songs.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "这个收藏夹里还没有可播放歌曲",
+                    color = if (darkTheme) Zinc400 else Color(0xFF7B7B82)
+                )
+            }
+            return
+        }
         if (selectionMode) {
             Row(
                 modifier = Modifier

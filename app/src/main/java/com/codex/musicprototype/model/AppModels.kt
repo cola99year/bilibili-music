@@ -16,8 +16,12 @@ data class Playlist(
     val id: Int,
     val name: String,
     val songs: List<Song>,
+    val coverUrl: String? = null,
     val remoteMediaId: Long? = null,
-    val totalCount: Int = songs.size
+    val totalCount: Int = songs.size,
+    val isLoaded: Boolean = true,
+    val isLoading: Boolean = false,
+    val loadError: String? = null
 )
 
 val Song.stableKey: String

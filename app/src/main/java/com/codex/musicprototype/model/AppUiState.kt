@@ -38,7 +38,7 @@ enum class PlayerArtworkStyle(
 ) {
     ROUNDED_SQUARE(
         label = "圆角方形",
-        description = "当前样式，圆角正方形专辑封面"
+        description = "即正方形专辑封面"
     ),
     ROTATING_DISC(
         label = "旋转唱片",

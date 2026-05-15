@@ -73,15 +73,13 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.codex.musicprototype.ui.theme.MusicPrototypeTheme
 import com.codex.musicprototype.ui.theme.Zinc900
 import com.codex.musicprototype.ui.theme.Zinc950
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 private data class TransitionUnderlay(
     val route: String,
@@ -93,6 +91,30 @@ data class ListScrollSnapshot(
     val firstVisibleItemIndex: Int = 0,
     val firstVisibleItemScrollOffset: Int = 0
 )
+
+private const val PlaylistCoverCachePreferenceKey = "playlist_cover_cache"
+
+private fun parsePlaylistCoverCache(raw: String?): Map<Int, String> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+    return buildMap {
+        json.keys().forEach { key ->
+            key.toIntOrNull()?.let { playlistId ->
+                json.optString(key)
+                    .takeIf { it.isNotBlank() }
+                    ?.let { coverUrl -> put(playlistId, coverUrl) }
+            }
+        }
+    }
+}
+
+private fun serializePlaylistCoverCache(cache: Map<Int, String>): String {
+    return JSONObject().apply {
+        cache.forEach { (playlistId, coverUrl) ->
+            put(playlistId.toString(), coverUrl)
+        }
+    }.toString()
+}
 
 private class BottomChromeState(
     initialIsPlayerRoute: Boolean,
@@ -228,8 +250,14 @@ fun MusicApp(
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val preferences = remember { context.getSharedPreferences("bili_session_cache", Context.MODE_PRIVATE) }
+    var playlistCoverCache by remember {
+        mutableStateOf(
+            parsePlaylistCoverCache(
+                preferences.getString(PlaylistCoverCachePreferenceKey, null)
+            )
+        )
+    }
     var themeMode by rememberSaveable {
         mutableStateOf(
             runCatching {
@@ -295,8 +323,11 @@ fun MusicApp(
     var isPlaying by rememberSaveable { mutableStateOf(false) }
     var progress by rememberSaveable { mutableFloatStateOf(0f) }
     var loginState by remember { mutableStateOf(LoginUiState()) }
+    var showLoginStatus by remember { mutableStateOf(true) }
     var playbackState by remember { mutableStateOf(PlaybackUiState()) }
     var searchState by remember { mutableStateOf(SearchUiState()) }
+    var currentChapters by remember { mutableStateOf<List<BiliChapter>>(emptyList()) }
+    var chaptersLoading by remember { mutableStateOf(false) }
     var favoritePickerState by remember { mutableStateOf<FavoritePickerState?>(null) }
     var currentSongSnapshot by remember { mutableStateOf<Song?>(null) }
     var playbackQueue by remember { mutableStateOf<List<Song>>(emptyList()) }
@@ -358,12 +389,61 @@ fun MusicApp(
     }
 
     fun replacePlaylist(playlist: Playlist) {
+        val existingPlaylist = playlists.firstOrNull { it.id == playlist.id }
+        val mergedPlaylist = playlist.copy(
+            coverUrl = playlist.coverUrl ?: existingPlaylist?.coverUrl ?: playlist.songs.firstOrNull()?.coverUrl
+        )
         val playlistIndex = playlists.indexOfFirst { it.id == playlist.id }
         if (playlistIndex >= 0) {
-            playlists[playlistIndex] = playlist
+            playlists[playlistIndex] = mergedPlaylist
         } else {
-            playlists.add(playlist)
+            playlists.add(mergedPlaylist)
         }
+        val coverUrl = mergedPlaylist.coverUrl?.takeIf { it.isNotBlank() }
+        if (coverUrl != null && playlistCoverCache[mergedPlaylist.id] != coverUrl) {
+            val nextCache = playlistCoverCache.toMutableMap().apply {
+                put(mergedPlaylist.id, coverUrl)
+            }
+            playlistCoverCache = nextCache
+            preferences.edit()
+                .putString(
+                    PlaylistCoverCachePreferenceKey,
+                    serializePlaylistCoverCache(nextCache)
+                )
+                .apply()
+        }
+    }
+
+    fun applyImportedPlaylistArtwork(importedPlaylists: List<Playlist>): List<Playlist> {
+        val existingImported = playlists
+            .filter { it.remoteMediaId != null }
+            .associateBy { it.id }
+        return importedPlaylists.map { playlist ->
+            val resolvedCover = playlist.coverUrl
+                ?: existingImported[playlist.id]?.coverUrl
+                ?: playlistCoverCache[playlist.id]
+            playlist.copy(coverUrl = resolvedCover)
+        }
+    }
+
+    fun persistPlaylistCoverCacheFrom(playlists: List<Playlist>) {
+        val nextCache = playlistCoverCache.toMutableMap()
+        var changed = false
+        playlists.forEach { playlist ->
+            val coverUrl = playlist.coverUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+            if (nextCache[playlist.id] != coverUrl) {
+                nextCache[playlist.id] = coverUrl
+                changed = true
+            }
+        }
+        if (!changed) return
+        playlistCoverCache = nextCache
+        preferences.edit()
+            .putString(
+                PlaylistCoverCachePreferenceKey,
+                serializePlaylistCoverCache(nextCache)
+            )
+            .apply()
     }
 
     fun persistPlaylistOrder() {
@@ -384,8 +464,11 @@ fun MusicApp(
 
     fun replaceImportedPlaylists(importedPlaylists: List<Playlist>) {
         playlists.removeAll { true }
-        val orderedImported = applyImportedPlaylistOrder(importedPlaylists)
+        val orderedImported = applyImportedPlaylistOrder(
+            applyImportedPlaylistArtwork(importedPlaylists)
+        )
         playlists.addAll(orderedImported)
+        persistPlaylistCoverCacheFrom(orderedImported)
         playlistOrderIds.clear()
         playlistOrderIds.addAll(orderedImported.map { it.id })
         persistPlaylistOrder()
@@ -394,8 +477,11 @@ fun MusicApp(
     fun refreshImportedPlaylists(importedPlaylists: List<Playlist>) {
         val localOnlyPlaylists = playlists.filter { it.remoteMediaId == null }
         playlists.removeAll { true }
-        val orderedImported = applyImportedPlaylistOrder(importedPlaylists)
+        val orderedImported = applyImportedPlaylistOrder(
+            applyImportedPlaylistArtwork(importedPlaylists)
+        )
         playlists.addAll(orderedImported + localOnlyPlaylists)
+        persistPlaylistCoverCacheFrom(orderedImported)
         playlistOrderIds.clear()
         playlistOrderIds.addAll(orderedImported.map { it.id })
         persistPlaylistOrder()
@@ -428,6 +514,46 @@ fun MusicApp(
         playlistOrderIds.clear()
         playlistOrderIds.addAll(reordered.map { it.id })
         persistPlaylistOrder()
+    }
+
+    fun ensurePlaylistSongsLoaded(
+        playlistId: Int,
+        forceRefresh: Boolean = false,
+        onSuccess: ((Playlist) -> Unit)? = null
+    ) {
+        val currentPlaylist = playlists.firstOrNull { it.id == playlistId } ?: return
+        if (currentPlaylist.remoteMediaId == null || currentPlaylist.isLoading) return
+        val alreadyLoaded = currentPlaylist.isLoaded && !forceRefresh
+        if (alreadyLoaded) {
+            onSuccess?.invoke(currentPlaylist)
+            return
+        }
+        replacePlaylist(
+            currentPlaylist.copy(
+                isLoading = true,
+                loadError = null
+            )
+        )
+        scope.launch {
+            runCatching {
+                BiliIntegration.loadFavoritePlaylistDetails(currentPlaylist)
+            }.onSuccess { loadedPlaylist ->
+                replacePlaylist(loadedPlaylist)
+                if (currentSourcePlaylistId == loadedPlaylist.id) {
+                    playbackQueue = loadedPlaylist.songs.distinctBy { it.stableKey }
+                }
+                onSuccess?.invoke(loadedPlaylist)
+            }.onFailure { error ->
+                val latestPlaylist = playlists.firstOrNull { it.id == playlistId } ?: currentPlaylist
+                replacePlaylist(
+                    latestPlaylist.copy(
+                        isLoading = false,
+                        isLoaded = false,
+                        loadError = error.message ?: "读取收藏夹失败"
+                    )
+                )
+            }
+        }
     }
 
     fun persistHiddenPlaylists() {
@@ -524,11 +650,10 @@ fun MusicApp(
     val currentSong = allPlayableSongs.firstOrNull { it.id == currentSongId }
         ?: currentSongSnapshot?.takeIf { it.id == currentSongId }
     val activePlayerSong = currentSong ?: currentSongSnapshot
+    val displayPlayQueue = playbackQueue.takeIf { it.isNotEmpty() } ?: listOfNotNull(activePlayerSong)
     var miniPlayerArtworkRotationDegrees by remember { mutableFloatStateOf(0f) }
     val latestActivePlayerSong by rememberUpdatedState(activePlayerSong)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
-    val latestCurrentSongSnapshot by rememberUpdatedState(currentSongSnapshot)
-    val latestProgress by rememberUpdatedState(progress)
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val currentPlaylistRouteId = backStackEntry?.arguments?.getInt("id")
@@ -611,6 +736,24 @@ fun MusicApp(
     val shouldDelayBottomChromeHide =
         currentRoute.isSettingsDestination() || currentRoute.isPlaylistDestination()
 
+    fun isAutoHideLoginStatusCandidate(state: LoginUiState): Boolean {
+        if (state.isBusy || state.userName.isNullOrBlank()) return false
+        return state.statusText.startsWith("已登录 ") ||
+            state.statusText.startsWith("已恢复登录 ") ||
+            state.statusText.startsWith("已同步最新收藏夹")
+    }
+
+    LaunchedEffect(loginState.statusText, loginState.isBusy, loginState.userName) {
+        showLoginStatus = true
+        val snapshot = loginState
+        if (isAutoHideLoginStatusCandidate(snapshot)) {
+            delay(4000)
+            if (loginState == snapshot) {
+                showLoginStatus = false
+            }
+        }
+    }
+
     LaunchedEffect(activePlayerSong?.stableKey) {
         miniPlayerArtworkRotationDegrees = 0f
     }
@@ -623,6 +766,26 @@ fun MusicApp(
             coverUrl = coverUrl,
             darkTheme = darkTheme
         )
+    }
+
+    LaunchedEffect(activePlayerSong?.stableKey) {
+        val streamInfo = activePlayerSong?.streamInfo
+        if (streamInfo == null) {
+            currentChapters = emptyList()
+            chaptersLoading = false
+            return@LaunchedEffect
+        }
+        chaptersLoading = true
+        currentChapters = emptyList()
+        runCatching {
+            BiliIntegration.getChapters(streamInfo)
+        }.onSuccess { chapters ->
+            currentChapters = chapters
+            chaptersLoading = false
+        }.onFailure {
+            currentChapters = emptyList()
+            chaptersLoading = false
+        }
     }
 
     LaunchedEffect(activePlayerSong?.stableKey, isPlaying) {
@@ -715,42 +878,6 @@ fun MusicApp(
             } else {
                 host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
-        }
-    }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    if (!latestIsPlaying && latestCurrentSongSnapshot?.streamInfo != null) {
-                        resumePositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
-                            .getOrElse {
-                                ((latestCurrentSongSnapshot?.durationSeconds ?: 0) * latestProgress).toLong() * 1000L
-                            }
-                        playbackRequestToken += 1
-                        runCatching {
-                            mediaPlayer.reset()
-                            mediaPlayer.setAudioAttributes(
-                                AudioAttributes.Builder()
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .build()
-                            )
-                        }
-                        isResolvedPlayerPrepared = false
-                    }
-                }
-
-                Lifecycle.Event.ON_START -> {
-                    Unit
-                }
-
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -879,14 +1006,18 @@ fun MusicApp(
         }
     }
 
-    fun seekMock(song: Song, value: Float) {
+    fun seekMock(value: Float) {
         progress = value.coerceIn(0f, 1f)
         if (progress >= 1f) {
             isPlaying = false
         }
     }
 
-    fun startResolvedPlayback(song: Song, initialPositionMs: Long? = null) {
+    fun startResolvedPlayback(
+        song: Song,
+        initialPositionMs: Long? = null,
+        forceRefreshSource: Boolean = false
+    ) {
         playbackRequestToken += 1
         val requestToken = playbackRequestToken
         currentSongId = song.id
@@ -906,6 +1037,9 @@ fun MusicApp(
         scope.launch {
             runCatching {
                 val streamInfo = song.streamInfo ?: error("当前歌曲没有可用音源")
+                if (forceRefreshSource) {
+                    BiliIntegration.invalidatePlayableCaches(streamInfo)
+                }
                 val source = BiliIntegration.resolvePlayableSource(streamInfo)
                 if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
                     return@launch
@@ -934,8 +1068,8 @@ fun MusicApp(
                         return@setOnPreparedListener
                     }
                     isResolvedPlayerPrepared = true
-                    player.start()
                     initialPositionMs?.takeIf { it > 0L }?.let { player.seekTo(it.toInt()) }
+                    player.start()
                     resumePositionMs = null
                     isPlaying = true
                     playbackState = PlaybackUiState(
@@ -951,10 +1085,22 @@ fun MusicApp(
                 }
                 mediaPlayer.setOnErrorListener { _, _, _ ->
                     if (requestToken != playbackRequestToken) return@setOnErrorListener true
+                    val retryPositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
+                        .getOrNull()
+                        ?: initialPositionMs
                     isResolvedPlayerPrepared = false
                     isPlaying = false
-                    abandonPlaybackAudioFocus()
-                    playbackState = PlaybackUiState(message = "播放失败，请重试")
+                    if (!forceRefreshSource) {
+                        playbackState = PlaybackUiState(message = "音源已失效，正在重新获取…", isBuffering = true)
+                        startResolvedPlayback(
+                            song = song,
+                            initialPositionMs = retryPositionMs,
+                            forceRefreshSource = true
+                        )
+                    } else {
+                        abandonPlaybackAudioFocus()
+                        playbackState = PlaybackUiState(message = "播放失败，请重试")
+                    }
                     true
                 }
                 mediaPlayer.setOnCompletionListener {
@@ -963,6 +1109,15 @@ fun MusicApp(
                 mediaPlayer.prepareAsync()
             }.onFailure {
                 if (requestToken != playbackRequestToken) return@onFailure
+                if (!forceRefreshSource) {
+                    playbackState = PlaybackUiState(message = "正在重新获取可播放音源…", isBuffering = true)
+                    startResolvedPlayback(
+                        song = song,
+                        initialPositionMs = initialPositionMs,
+                        forceRefreshSource = true
+                    )
+                    return@onFailure
+                }
                 isResolvedPlayerPrepared = false
                 isPlaying = false
                 progress = 0f
@@ -1082,7 +1237,42 @@ fun MusicApp(
                 }
             }
         } else {
-            seekMock(song, value)
+            seekMock(value)
+        }
+    }
+
+    fun jumpToChapter(song: Song, chapter: BiliChapter) {
+        val targetMs = chapter.startMillis.coerceAtLeast(0L)
+        if (song.streamInfo == null) return
+        if (currentSongId != song.id) {
+            currentSongId = song.id
+            currentSongSnapshot = song
+            startResolvedPlayback(song, initialPositionMs = targetMs)
+            return
+        }
+        if (isResolvedPlayerPrepared) {
+            runCatching {
+                mediaPlayer.seekTo(targetMs.toInt())
+                progress = if (song.durationSeconds > 0) {
+                    (targetMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                if (!mediaPlayer.isPlaying) {
+                    if (!requestPlaybackAudioFocus()) {
+                        playbackState = PlaybackUiState(message = "当前无法获取音频焦点")
+                        return
+                    }
+                    mediaPlayer.start()
+                    isPlaying = true
+                }
+                resumePositionMs = targetMs
+                playbackState = PlaybackUiState(message = "已切换到章节：${chapter.title}")
+            }.onFailure {
+                startResolvedPlayback(song, initialPositionMs = targetMs, forceRefreshSource = true)
+            }
+        } else {
+            startResolvedPlayback(song, initialPositionMs = targetMs)
         }
     }
 
@@ -1227,6 +1417,10 @@ fun MusicApp(
                 return@launch
             }
             runCatching {
+                loginState = loginState.copy(
+                    isBusy = true,
+                    statusText = "网页登录成功，正在读取收藏夹列表…"
+                )
                 BiliIntegration.restoreSession(session)
                 val user = BiliIntegration.getCurrentUserProfile()
                 val importedPlaylists = BiliIntegration.importFavoritePlaylists(user.mid)
@@ -1240,15 +1434,19 @@ fun MusicApp(
                 loginState = loginState.copy(
                     userName = user.name,
                     avatarUrl = user.avatarUrl,
+                    isBusy = false,
                     webLoginUrl = null,
                     statusText = if (importedPlaylists.isEmpty()) {
                         "已登录 ${user.name}，但暂未同步到可用收藏夹"
                     } else {
-                        "已登录 ${user.name}，已同步 ${importedPlaylists.size} 个 B 站收藏夹"
+                        "已登录 ${user.name}，已读取 ${importedPlaylists.size} 个 B 站收藏夹，歌曲将在打开时加载"
                     }
                 )
             }.onFailure { error ->
-                loginState = loginState.copy(statusText = error.message ?: "网页登录同步失败")
+                loginState = loginState.copy(
+                    isBusy = false,
+                    statusText = error.message ?: "网页登录同步失败"
+                )
             }
         }
     }
@@ -1343,7 +1541,9 @@ fun MusicApp(
             .remove("bili_jct")
             .remove("dede_user_id")
             .remove("dede_user_id_ckmd5")
+            .remove(PlaylistCoverCachePreferenceKey)
             .apply()
+        playlistCoverCache = emptyMap()
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
         playlists.clear()
@@ -1375,7 +1575,7 @@ fun MusicApp(
                     statusText = if (importedPlaylists.isEmpty()) {
                         "已同步最新收藏夹，但当前没有可用收藏夹"
                     } else {
-                        "已同步最新收藏夹，共 ${importedPlaylists.size} 个"
+                        "已同步最新收藏夹，共 ${importedPlaylists.size} 个，歌曲将在打开时加载"
                     }
                 )
                 showMessage("收藏夹已同步到最新")
@@ -1432,7 +1632,7 @@ fun MusicApp(
                     statusText = if (importedPlaylists.isEmpty()) {
                         "已恢复登录 ${user.name}，但暂未同步到可用收藏夹"
                     } else {
-                        "已恢复登录 ${user.name}，已同步 ${importedPlaylists.size} 个 B 站收藏夹"
+                        "已恢复登录 ${user.name}，已读取 ${importedPlaylists.size} 个 B 站收藏夹"
                     }
                 )
             }.onFailure {
@@ -1542,6 +1742,7 @@ fun MusicApp(
                                 playlists = playlists,
                                 hiddenPlaylistIds = hiddenPlaylistIds,
                                 loginState = loginState,
+                                showLoginStatus = showLoginStatus,
                                 bottomContentPadding = underlayBottomContentPadding,
                                 onStartQrLogin = {},
                                 onStartWebLogin = {},
@@ -1586,6 +1787,7 @@ fun MusicApp(
                                         onBack = {},
                                         onPlayAll = {},
                                         onPlaySong = {},
+                                        onRetryLoad = {},
                                         onPlayNext = {},
                                         onBatchRemove = {},
                                         onScrollSnapshotChange = {}
@@ -1666,11 +1868,7 @@ fun MusicApp(
                             onPlaySong = { song ->
                                 playSong(
                                     song,
-                                    sourcePlaylistId = if (playbackQueue.isNotEmpty() && currentSourcePlaylistId != 0) {
-                                        null
-                                    } else {
-                                        0
-                                    }
+                                    sourcePlaylistId = 0
                                 )
                                 playbackState = PlaybackUiState(message = "正在播放 ${song.title}")
                             },
@@ -1728,6 +1926,7 @@ fun MusicApp(
                                 playlists = playlists,
                                 hiddenPlaylistIds = hiddenPlaylistIds,
                                 loginState = loginState,
+                                showLoginStatus = showLoginStatus,
                                 bottomContentPadding = pageBottomContentPadding,
                                 onStartQrLogin = {
                                 scope.launch {
@@ -1761,7 +1960,15 @@ fun MusicApp(
                                                 }
 
                                                 BiliQrPollStatus.Success -> {
+                                                    loginState = loginState.copy(
+                                                        isBusy = true,
+                                                        statusText = "扫码成功，正在读取账号信息…"
+                                                    )
                                                     val user = BiliIntegration.finalizeLogin(poll.confirmUrl)
+                                                    loginState = loginState.copy(
+                                                        isBusy = true,
+                                                        statusText = "扫码成功，正在读取收藏夹列表…"
+                                                    )
                                                     val importedPlaylists = BiliIntegration.importFavoritePlaylists(user.mid)
                                                     replaceImportedPlaylists(importedPlaylists)
                                                     BiliIntegration.exportSession()?.let { session ->
@@ -1780,7 +1987,7 @@ fun MusicApp(
                                                         statusText = if (importedPlaylists.isEmpty()) {
                                                             "已登录 ${user.name}，但暂未同步到可用收藏夹"
                                                         } else {
-                                                            "已登录 ${user.name}，已同步 ${importedPlaylists.size} 个 B 站收藏夹"
+                                                            "已登录 ${user.name}，已读取 ${importedPlaylists.size} 个 B 站收藏夹，歌曲将在打开时加载"
                                                         }
                                                     )
                                                     return@launch
@@ -2076,6 +2283,11 @@ fun MusicApp(
                     ) { entry ->
                         val playlistId = entry.arguments?.getInt("id") ?: return@composable
                         val playlist = playlists.firstOrNull { it.id == playlistId } ?: return@composable
+                        LaunchedEffect(playlist.id, playlist.isLoaded, playlist.isLoading) {
+                            if (!playlist.isLoaded && !playlist.isLoading) {
+                                ensurePlaylistSongsLoaded(playlist.id)
+                            }
+                        }
                         PlaylistDetailPage(
                             playlist = playlist,
                             darkTheme = darkTheme,
@@ -2084,11 +2296,23 @@ fun MusicApp(
                             initialScrollSnapshot = playlistDetailScrollSnapshot,
                             onBack = { navController.popBackStack() },
                             onPlayAll = {
-                                playlist.songs.firstOrNull()?.let { firstSong ->
-                                    playSongAndOpenPlayer(
-                                        song = firstSong,
-                                        sourcePlaylistId = playlist.id
-                                    )
+                                val latestPlaylist = playlists.firstOrNull { it.id == playlist.id } ?: playlist
+                                if (latestPlaylist.songs.isNotEmpty()) {
+                                    latestPlaylist.songs.firstOrNull()?.let { firstSong ->
+                                        playSongAndOpenPlayer(
+                                            song = firstSong,
+                                            sourcePlaylistId = latestPlaylist.id
+                                        )
+                                    }
+                                } else {
+                                    ensurePlaylistSongsLoaded(playlist.id) { loadedPlaylist ->
+                                        loadedPlaylist.songs.firstOrNull()?.let { firstSong ->
+                                            playSongAndOpenPlayer(
+                                                song = firstSong,
+                                                sourcePlaylistId = loadedPlaylist.id
+                                            )
+                                        }
+                                    }
                                 }
                             },
                             onPlaySong = { song ->
@@ -2096,6 +2320,9 @@ fun MusicApp(
                                     song = song,
                                     sourcePlaylistId = playlist.id
                                 )
+                            },
+                            onRetryLoad = {
+                                ensurePlaylistSongsLoaded(playlist.id, forceRefresh = true)
                             },
                             onPlayNext = { song ->
                                 enqueueAsNext(song, preferredPlaylistId = playlist.id)
@@ -2181,7 +2408,11 @@ fun MusicApp(
                                 currentSongSnapshot = song
                                 collapsePlayer()
                             },
-                            onOpenSource = { openSongSource(song) },
+                            chapters = currentChapters,
+                            chaptersLoading = chaptersLoading,
+                            playQueue = displayPlayQueue,
+                            onSelectChapter = { chapter -> jumpToChapter(song, chapter) },
+                            onSelectQueueSong = { selectedSong -> playSong(selectedSong) },
                             onToggleFavorite = {
                                 val sourcePlaylist = resolveCurrentSourcePlaylist(song)
                                 if (sourcePlaylist != null && isSongCollected(song)) {

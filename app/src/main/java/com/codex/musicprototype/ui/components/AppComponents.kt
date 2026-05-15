@@ -771,7 +771,7 @@ fun PlaylistArtwork(
     modifier: Modifier = Modifier,
     shape: Shape
 ) {
-    val firstCover = playlist.songs.firstOrNull()?.coverUrl
+    val firstCover = playlist.coverUrl ?: playlist.songs.firstOrNull()?.coverUrl
     if (!firstCover.isNullOrBlank()) {
         SongArtwork(
             coverUrl = firstCover,
