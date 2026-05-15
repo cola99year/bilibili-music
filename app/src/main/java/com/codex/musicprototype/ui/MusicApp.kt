@@ -85,7 +85,13 @@ import kotlinx.coroutines.launch
 
 private data class TransitionUnderlay(
     val route: String,
-    val playlistId: Int? = null
+    val playlistId: Int? = null,
+    val scrollSnapshot: ListScrollSnapshot = ListScrollSnapshot()
+)
+
+data class ListScrollSnapshot(
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0
 )
 
 private class BottomChromeState(
@@ -526,6 +532,8 @@ fun MusicApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val currentPlaylistRouteId = backStackEntry?.arguments?.getInt("id")
+    var searchScrollSnapshot by remember { mutableStateOf(ListScrollSnapshot()) }
+    var playlistDetailScrollSnapshot by remember { mutableStateOf(ListScrollSnapshot()) }
     fun String?.isPlayerDestination(): Boolean = this?.startsWith("player") == true
     fun String?.isSettingsDestination(): Boolean = this?.startsWith("settings") == true
     fun String?.isPlaylistDestination(): Boolean = this?.startsWith("playlist") == true
@@ -534,9 +542,14 @@ fun MusicApp(
     val isPlayerRoute = currentRoute.isPlayerDestination()
     fun currentTransitionUnderlay(): TransitionUnderlay? = when {
         currentRoute == null -> null
+        currentRoute == RootScreen.Search.route -> TransitionUnderlay(
+            route = currentRoute,
+            scrollSnapshot = searchScrollSnapshot
+        )
         currentRoute.isPlaylistDestination() -> TransitionUnderlay(
             route = currentRoute,
-            playlistId = currentPlaylistRouteId
+            playlistId = currentPlaylistRouteId,
+            scrollSnapshot = playlistDetailScrollSnapshot
         )
         else -> TransitionUnderlay(route = currentRoute)
     }
@@ -602,6 +615,16 @@ fun MusicApp(
         miniPlayerArtworkRotationDegrees = 0f
     }
 
+    LaunchedEffect(activePlayerSong?.coverUrl, darkTheme, artworkImageLoader) {
+        val coverUrl = activePlayerSong?.coverUrl ?: return@LaunchedEffect
+        ArtworkPaletteProvider.warmPlayerPalette(
+            context = context,
+            imageLoader = artworkImageLoader,
+            coverUrl = coverUrl,
+            darkTheme = darkTheme
+        )
+    }
+
     LaunchedEffect(activePlayerSong?.stableKey, isPlaying) {
         if (activePlayerSong == null || !isPlaying) return@LaunchedEffect
         var lastFrameNanos = 0L
@@ -662,7 +685,7 @@ fun MusicApp(
         }
     }
 
-    BackHandler(enabled = isPlayerRoute) {
+    fun collapsePlayer() {
         val popped = navController.popBackStack()
         if (!popped) {
             navController.navigate(RootScreen.My.route) {
@@ -672,6 +695,10 @@ fun MusicApp(
                 launchSingleTop = true
             }
         }
+    }
+
+    BackHandler(enabled = isPlayerRoute) {
+        collapsePlayer()
     }
 
     SideEffect {
@@ -1536,11 +1563,13 @@ fun MusicApp(
                                     .toSet(),
                                 darkTheme = darkTheme,
                                 bottomContentPadding = underlayBottomContentPadding,
+                                initialScrollSnapshot = underlay.scrollSnapshot,
                                 onKeywordChange = {},
                                 onSearch = {},
                                 onLoadMore = {},
                                 onToggleFavorite = {},
-                                onPlaySong = {}
+                                onPlaySong = {},
+                                onScrollSnapshotChange = {}
                             )
 
                             RootScreen.PlaylistDetail.route -> {
@@ -1553,11 +1582,13 @@ fun MusicApp(
                                         darkTheme = darkTheme,
                                         currentPlayingSong = activePlayerSong,
                                         bottomContentPadding = underlayBottomContentPadding,
+                                        initialScrollSnapshot = underlay.scrollSnapshot,
                                         onBack = {},
                                         onPlayAll = {},
                                         onPlaySong = {},
                                         onPlayNext = {},
-                                        onBatchRemove = {}
+                                        onBatchRemove = {},
+                                        onScrollSnapshotChange = {}
                                     )
                                 }
                             }
@@ -1621,6 +1652,7 @@ fun MusicApp(
                             favorites = searchState.results.filter(::isSongCollected).map { it.stableKey }.toSet(),
                             darkTheme = darkTheme,
                             bottomContentPadding = pageBottomContentPadding,
+                            initialScrollSnapshot = searchScrollSnapshot,
                             onKeywordChange = { keyword ->
                                 searchState = searchState.copy(keyword = keyword)
                             },
@@ -1641,6 +1673,9 @@ fun MusicApp(
                                     }
                                 )
                                 playbackState = PlaybackUiState(message = "正在播放 ${song.title}")
+                            },
+                            onScrollSnapshotChange = { snapshot ->
+                                searchScrollSnapshot = snapshot
                             }
                         )
                     }
@@ -2046,6 +2081,7 @@ fun MusicApp(
                             darkTheme = darkTheme,
                             currentPlayingSong = activePlayerSong,
                             bottomContentPadding = pageBottomContentPadding,
+                            initialScrollSnapshot = playlistDetailScrollSnapshot,
                             onBack = { navController.popBackStack() },
                             onPlayAll = {
                                 playlist.songs.firstOrNull()?.let { firstSong ->
@@ -2086,6 +2122,9 @@ fun MusicApp(
                                     }
                                     showMessage("已取消收藏 ${songs.size} 首歌曲")
                                 }
+                            },
+                            onScrollSnapshotChange = { snapshot ->
+                                playlistDetailScrollSnapshot = snapshot
                             }
                         )
                     }
@@ -2140,7 +2179,7 @@ fun MusicApp(
                             darkTheme = darkTheme,
                             onBack = {
                                 currentSongSnapshot = song
-                                navController.popBackStack()
+                                collapsePlayer()
                             },
                             onOpenSource = { openSongSource(song) },
                             onToggleFavorite = {

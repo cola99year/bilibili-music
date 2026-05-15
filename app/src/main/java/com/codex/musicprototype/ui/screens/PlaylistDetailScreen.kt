@@ -36,6 +36,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,21 +62,35 @@ fun PlaylistDetailPage(
     darkTheme: Boolean,
     currentPlayingSong: Song?,
     bottomContentPadding: Dp = 0.dp,
+    initialScrollSnapshot: ListScrollSnapshot = ListScrollSnapshot(),
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onPlaySong: (Song) -> Unit,
     onPlayNext: (Song) -> Unit,
-    onBatchRemove: (List<Song>) -> Unit
+    onBatchRemove: (List<Song>) -> Unit,
+    onScrollSnapshotChange: (ListScrollSnapshot) -> Unit = {}
 ) {
     var keyword by rememberSaveable(playlist.id) { mutableStateOf("") }
     var selectionMode by rememberSaveable(playlist.id) { mutableStateOf(false) }
     var selectedSongKeys by rememberSaveable(playlist.id) { mutableStateOf(setOf<String>()) }
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollSnapshot.firstVisibleItemIndex,
+        initialFirstVisibleItemScrollOffset = initialScrollSnapshot.firstVisibleItemScrollOffset
+    )
     val scope = rememberCoroutineScope()
     val filteredSongs = remember(keyword, playlist) {
         playlist.songs.filter {
             keyword.isBlank() || it.title.contains(keyword, ignoreCase = true) || it.artist.contains(keyword, ignoreCase = true)
         }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            ListScrollSnapshot(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset
+            )
+        }.collect(onScrollSnapshotChange)
     }
 
     Column(

@@ -880,25 +880,19 @@ fun SecondaryControl(
 @Composable
 fun PrimaryControl(
     icon: ImageVector,
-    darkTheme: Boolean,
-    gradientColors: List<Color> = if (darkTheme) listOf(Emerald600, Emerald400) else listOf(Pink400, Pink500),
+    containerColor: Color = Color.White,
+    shadowColor: Color = Color.Black.copy(alpha = 0.14f),
     iconTint: Color = Color.White,
     onClick: () -> Unit
 ) {
-    val buttonSize = 62.dp
-    val iconSize = 28.dp
+    val buttonSize = 70.dp
+    val iconSize = 31.dp
     Box(
         modifier = Modifier
             .requiredSize(buttonSize)
-            .shadow(14.dp, CircleShape)
+            .shadow(18.dp, CircleShape, ambientColor = shadowColor, spotColor = shadowColor)
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    colors = gradientColors,
-                    start = Offset.Zero,
-                    end = Offset.Infinite
-                )
-            )
+            .background(containerColor)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {

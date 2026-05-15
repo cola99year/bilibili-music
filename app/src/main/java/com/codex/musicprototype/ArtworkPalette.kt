@@ -11,8 +11,6 @@ import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
@@ -54,10 +52,33 @@ data class PlayerArtworkPalette(
 
 object ArtworkPaletteProvider {
     private const val CACHE_CAPACITY = 64
-    private val cacheMutex = Mutex()
     private val paletteCache = object : LinkedHashMap<String, PlayerArtworkPalette>(CACHE_CAPACITY, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PlayerArtworkPalette>?): Boolean {
             return size > CACHE_CAPACITY
+        }
+    }
+
+    suspend fun warmPlayerPalette(
+        context: Context,
+        imageLoader: ImageLoader,
+        coverUrl: String?,
+        darkTheme: Boolean
+    ) {
+        playerPalette(
+            context = context,
+            imageLoader = imageLoader,
+            coverUrl = coverUrl,
+            darkTheme = darkTheme
+        )
+    }
+
+    fun cachedPlayerPalette(
+        coverUrl: String?,
+        darkTheme: Boolean
+    ): PlayerArtworkPalette? {
+        if (coverUrl.isNullOrBlank()) return null
+        return synchronized(paletteCache) {
+            paletteCache[cacheKey(coverUrl, darkTheme)]
         }
     }
 
@@ -69,18 +90,23 @@ object ArtworkPaletteProvider {
     ): PlayerArtworkPalette {
         val fallback = PlayerArtworkPalette.fallback(darkTheme)
         if (coverUrl.isNullOrBlank()) return fallback
-        val cacheKey = "${darkTheme}_$coverUrl"
-        val cached = cacheMutex.withLock { paletteCache[cacheKey] }
+        val cacheKey = cacheKey(coverUrl, darkTheme)
+        val cached = synchronized(paletteCache) { paletteCache[cacheKey] }
         if (cached != null) return cached
         val generated = withContext(Dispatchers.IO) {
             val bitmap = loadBitmap(context, imageLoader, coverUrl) ?: return@withContext fallback
             buildPlayerPalette(bitmap, darkTheme)
         }
-        cacheMutex.withLock {
+        synchronized(paletteCache) {
             paletteCache[cacheKey] = generated
         }
         return generated
     }
+
+    private fun cacheKey(
+        coverUrl: String,
+        darkTheme: Boolean
+    ): String = "${darkTheme}_$coverUrl"
 
     private suspend fun loadBitmap(
         context: Context,

@@ -228,13 +228,23 @@ fun PlayerPage(
         val glowRadiusPx = with(density) { (coverSize * 1.18f).toPx() }
         val glowCenterX = with(density) { layoutWidth.toPx() / 2f }
         val glowCenterY = with(density) { (layoutHeight * if (compactWindow) 0.20f else 0.26f).toPx() }
-        val primaryControlGradient = remember(accentColor, backgroundTop) {
-            listOf(
-                accentColor.copy(alpha = 0.94f),
-                blendColors(accentColor, backgroundTop, 0.24f)
-            )
-        }
         val favoriteTint = if (isFavorite) accentColor else secondaryContentColor
+        val progressTrackColor = primaryContentColor.copy(alpha = 0.96f)
+        val progressInactiveColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.30f else 0.24f)
+        val progressTimeColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.92f else 0.88f)
+        val primaryControlContainerColor = primaryContentColor.copy(alpha = 0.98f)
+        val primaryControlIconTint = if (
+            androidx.core.graphics.ColorUtils.calculateLuminance(primaryControlContainerColor.toArgb()) > 0.5
+        ) {
+            Color(0xFF1D2026)
+        } else {
+            Color.White
+        }
+        val primaryControlShadowColor = blendColors(
+            backgroundBottom,
+            Color.Black,
+            if (darkTheme) 0.16f else 0.08f
+        ).copy(alpha = if (darkTheme) 0.22f else 0.16f)
 
         Box(
             modifier = Modifier
@@ -413,9 +423,9 @@ fun PlayerPage(
                 onValueChange = onProgressChange,
                 modifier = Modifier.fillMaxWidth(),
                 colors = SliderDefaults.colors(
-                    thumbColor = accentColor,
-                    activeTrackColor = accentColor,
-                    inactiveTrackColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.30f else 0.24f)
+                    thumbColor = progressTrackColor,
+                    activeTrackColor = progressTrackColor,
+                    inactiveTrackColor = progressInactiveColor
                 )
             )
             Row(
@@ -424,12 +434,12 @@ fun PlayerPage(
             ) {
                 Text(
                     text = formatTime(elapsed),
-                    color = secondaryContentColor,
+                    color = progressTimeColor,
                     fontSize = 12.sp
                 )
                 Text(
                     text = formatTime(song.durationSeconds),
-                    color = secondaryContentColor,
+                    color = progressTimeColor,
                     fontSize = 12.sp
                 )
             }
@@ -467,9 +477,9 @@ fun PlayerPage(
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     PrimaryControl(
                         icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        darkTheme = darkTheme,
-                        gradientColors = primaryControlGradient,
-                        iconTint = if (darkTheme) Color.White else primaryContentColor,
+                        containerColor = primaryControlContainerColor,
+                        shadowColor = primaryControlShadowColor,
+                        iconTint = primaryControlIconTint,
                         onClick = onPlayPause
                     )
                 }
@@ -573,8 +583,14 @@ private fun rememberPlayerArtworkPalette(
 ): PlayerArtworkPalette {
     val context = LocalContext.current
     val imageLoader = LocalArtworkImageLoader.current
+    val cachedPalette = remember(coverUrl, darkTheme) {
+        ArtworkPaletteProvider.cachedPlayerPalette(
+            coverUrl = coverUrl,
+            darkTheme = darkTheme
+        )
+    }
     return produceState(
-        initialValue = PlayerArtworkPalette.fallback(darkTheme),
+        initialValue = cachedPalette ?: PlayerArtworkPalette.fallback(darkTheme),
         key1 = coverUrl,
         key2 = darkTheme,
         key3 = imageLoader

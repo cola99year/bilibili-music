@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -36,13 +37,18 @@ fun SearchPage(
     favorites: Set<String>,
     darkTheme: Boolean,
     bottomContentPadding: Dp = 0.dp,
+    initialScrollSnapshot: ListScrollSnapshot = ListScrollSnapshot(),
     onKeywordChange: (String) -> Unit,
     onSearch: () -> Unit,
     onLoadMore: () -> Unit,
     onToggleFavorite: (Int) -> Unit,
-    onPlaySong: (Song) -> Unit
+    onPlaySong: (Song) -> Unit,
+    onScrollSnapshotChange: (ListScrollSnapshot) -> Unit = {}
 ) {
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollSnapshot.firstVisibleItemIndex,
+        initialFirstVisibleItemScrollOffset = initialScrollSnapshot.firstVisibleItemScrollOffset
+    )
     val keyboardController = LocalSoftwareKeyboardController.current
     val footerVisibleTrigger by remember(searchState.hasMore, searchState.isLoading, searchState.isLoadingMore, searchState.results.size) {
         derivedStateOf {
@@ -61,6 +67,15 @@ fun SearchPage(
         if (footerVisibleTrigger) {
             onLoadMore()
         }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            ListScrollSnapshot(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset
+            )
+        }.collect(onScrollSnapshotChange)
     }
 
     GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
