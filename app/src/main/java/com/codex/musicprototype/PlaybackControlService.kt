@@ -27,6 +27,9 @@ class PlaybackControlService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var notificationManager: NotificationManager
+    private var cachedCoverUrl: String? = null
+    private var cachedLargeIcon: Bitmap? = null
+    private var hasStartedForeground = false
 
     override fun onCreate() {
         super.onCreate()
@@ -61,6 +64,7 @@ class PlaybackControlService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                hasStartedForeground = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -96,7 +100,14 @@ class PlaybackControlService : Service() {
         position: Long
     ) {
         serviceScope.launch {
-            val largeIcon = loadBitmap(coverUrl)
+            val largeIcon = if (!coverUrl.isNullOrBlank() && coverUrl == cachedCoverUrl) {
+                cachedLargeIcon
+            } else {
+                loadBitmap(coverUrl).also {
+                    cachedCoverUrl = coverUrl
+                    cachedLargeIcon = it
+                }
+            }
             mediaSession.setMetadata(
                 MediaMetadataCompat.Builder()
                     .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
@@ -125,7 +136,13 @@ class PlaybackControlService : Service() {
                     )
                     .build()
             )
-            startForeground(NOTIFICATION_ID, buildNotification(title, artist, isPlaying, largeIcon))
+            val notification = buildNotification(title, artist, isPlaying, largeIcon)
+            if (!hasStartedForeground) {
+                startForeground(NOTIFICATION_ID, notification)
+                hasStartedForeground = true
+            } else {
+                notificationManager.notify(NOTIFICATION_ID, notification)
+            }
         }
     }
 
@@ -224,6 +241,9 @@ class PlaybackControlService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        cachedCoverUrl = null
+        cachedLargeIcon = null
+        hasStartedForeground = false
         mediaSession.release()
         super.onDestroy()
     }

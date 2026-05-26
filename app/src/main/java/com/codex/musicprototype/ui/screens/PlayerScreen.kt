@@ -956,3 +956,82 @@ fun FavoritePlaylistDialog(
         }
     }
 }
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+fun BatchPlaylistSelectionSheet(
+    darkTheme: Boolean,
+    title: String,
+    playlists: List<Playlist>,
+    onDismiss: () -> Unit,
+    onSelectPlaylist: (Playlist) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = if (darkTheme) Zinc900 else Color(0xFFFFFBFE)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = title,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(playlists, key = { it.id }) { playlist ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectPlaylist(playlist) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (darkTheme) Zinc800 else Color.White
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PlaylistArtwork(
+                                playlist = playlist,
+                                darkTheme = darkTheme,
+                                modifier = Modifier.size(40.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = playlist.name,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${playlist.totalCount}首",
+                                    fontSize = 12.sp,
+                                    color = if (darkTheme) Zinc400 else com.codex.musicprototype.ui.theme.Zinc500
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.NavigateNext,
+                                contentDescription = null,
+                                tint = Zinc400
+                            )
+                        }
+                    }
+                }
+                item { Spacer(modifier = Modifier.height(18.dp)) }
+            }
+        }
+    }
+}

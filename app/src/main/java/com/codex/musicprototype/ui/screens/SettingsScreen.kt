@@ -452,6 +452,11 @@ fun CacheSettingsPage(
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "只限制封面图片缓存。达到上限后会自动清理最旧缓存",
+                    color = if (darkTheme) Zinc400 else Zinc500
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

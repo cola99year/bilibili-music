@@ -1,6 +1,10 @@
 package com.codex.musicprototype
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,14 +13,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,9 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.codex.musicprototype.ui.theme.Zinc400
+import com.codex.musicprototype.ui.theme.Zinc800
 import com.codex.musicprototype.ui.theme.Emerald400
 import com.codex.musicprototype.ui.theme.Pink500
 
@@ -38,9 +51,13 @@ fun SearchPage(
     darkTheme: Boolean,
     bottomContentPadding: Dp = 0.dp,
     initialScrollSnapshot: ListScrollSnapshot = ListScrollSnapshot(),
+    searchHistory: List<String>,
     onKeywordChange: (String) -> Unit,
     onSearch: () -> Unit,
     onLoadMore: () -> Unit,
+    onHistorySelected: (String) -> Unit,
+    onRemoveHistoryItem: (String) -> Unit,
+    onClearHistory: () -> Unit,
     onToggleFavorite: (Int) -> Unit,
     onPlaySong: (Song) -> Unit,
     onScrollSnapshotChange: (ListScrollSnapshot) -> Unit = {}
@@ -115,7 +132,20 @@ fun SearchPage(
                     }
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            if (searchHistory.isNotEmpty()) {
+                SearchHistorySection(
+                    history = searchHistory,
+                    darkTheme = darkTheme,
+                    onSelect = {
+                        keyboardController?.hide()
+                        onHistorySelected(it)
+                    },
+                    onRemove = onRemoveHistoryItem,
+                    onClear = onClearHistory
+                )
+            } else {
+                Spacer(modifier = Modifier.height(12.dp))
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -152,6 +182,77 @@ fun SearchPage(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchHistorySection(
+    history: List<String>,
+    darkTheme: Boolean,
+    onSelect: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, bottom = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = "搜索历史")
+            Box(modifier = Modifier.clickable { onClear() }.padding(4.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "清空搜索历史",
+                    tint = Zinc400
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            history.forEach { keyword ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (darkTheme) Zinc800 else Color.White)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = keyword,
+                            modifier = Modifier.clickable { onSelect(keyword) }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 2.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onRemove(keyword) }
+                                .padding(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "删除历史记录",
+                                tint = Zinc400,
+                                modifier = Modifier
+                            )
                         }
                     }
                 }

@@ -79,6 +79,7 @@ import com.codex.musicprototype.ui.theme.Zinc950
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 private data class TransitionUnderlay(
@@ -87,12 +88,29 @@ private data class TransitionUnderlay(
     val scrollSnapshot: ListScrollSnapshot = ListScrollSnapshot()
 )
 
+private enum class BatchPlaylistAction {
+    COPY,
+    MOVE
+}
+
+private data class BatchPlaylistActionState(
+    val sourcePlaylistId: Int,
+    val songs: List<Song>,
+    val action: BatchPlaylistAction
+)
+
 data class ListScrollSnapshot(
     val firstVisibleItemIndex: Int = 0,
     val firstVisibleItemScrollOffset: Int = 0
 )
 
 private const val PlaylistCoverCachePreferenceKey = "playlist_cover_cache"
+private const val SearchHistoryPreferenceKey = "search_history"
+private const val PlaybackSessionSongPreferenceKey = "playback_session_song"
+private const val PlaybackSessionQueuePreferenceKey = "playback_session_queue"
+private const val PlaybackSessionSourcePreferenceKey = "playback_session_source"
+private const val PlaybackSessionProgressPreferenceKey = "playback_session_progress"
+private const val PlaybackSessionWasPlayingPreferenceKey = "playback_session_was_playing"
 
 private fun parsePlaylistCoverCache(raw: String?): Map<Int, String> {
     if (raw.isNullOrBlank()) return emptyMap()
@@ -114,6 +132,80 @@ private fun serializePlaylistCoverCache(cache: Map<Int, String>): String {
             put(playlistId.toString(), coverUrl)
         }
     }.toString()
+}
+
+private fun Song.toJson(): JSONObject = JSONObject().apply {
+    put("id", id)
+    put("title", title)
+    put("artist", artist)
+    put("album", album)
+    put("durationSeconds", durationSeconds)
+    put("coverUrl", coverUrl)
+    put("sourceUrl", sourceUrl)
+    streamInfo?.let { info ->
+        put(
+            "streamInfo",
+            JSONObject().apply {
+                put("bvid", info.bvid)
+                put("cid", info.cid)
+            }
+        )
+    }
+}
+
+private fun parseSong(raw: JSONObject?): Song? {
+    if (raw == null) return null
+    val id = raw.optInt("id", 0)
+    val title = raw.optString("title")
+    if (id == 0 || title.isBlank()) return null
+    val streamInfoJson = raw.optJSONObject("streamInfo")
+    return Song(
+        id = id,
+        title = title,
+        artist = raw.optString("artist"),
+        album = raw.optString("album"),
+        durationSeconds = raw.optInt("durationSeconds", 0).coerceAtLeast(0),
+        streamInfo = streamInfoJson?.optString("bvid")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { bvid ->
+                BiliStreamInfo(
+                    bvid = bvid,
+                    cid = streamInfoJson.optLong("cid").takeIf { it > 0 }
+                )
+            },
+        coverUrl = raw.optString("coverUrl").takeIf { it.isNotBlank() },
+        sourceUrl = raw.optString("sourceUrl").takeIf { it.isNotBlank() }
+    )
+}
+
+private fun serializeSongs(songs: List<Song>): String = JSONArray().apply {
+    songs.forEach { put(it.toJson()) }
+}.toString()
+
+private fun parseSongs(raw: String?): List<Song> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            parseSong(array.optJSONObject(index))?.let(::add)
+        }
+    }
+}
+
+private fun serializeStringList(values: List<String>): String = JSONArray().apply {
+    values.forEach(::put)
+}.toString()
+
+private fun parseStringList(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            array.optString(index)
+                .takeIf { it.isNotBlank() }
+                ?.let(::add)
+        }
+    }
 }
 
 private class BottomChromeState(
@@ -326,13 +418,19 @@ fun MusicApp(
     var showLoginStatus by remember { mutableStateOf(true) }
     var playbackState by remember { mutableStateOf(PlaybackUiState()) }
     var searchState by remember { mutableStateOf(SearchUiState()) }
+    var searchHistory by remember {
+        mutableStateOf(
+            parseStringList(preferences.getString(SearchHistoryPreferenceKey, null)).take(10)
+        )
+    }
     var currentChapters by remember { mutableStateOf<List<BiliChapter>>(emptyList()) }
     var chaptersLoading by remember { mutableStateOf(false) }
     var favoritePickerState by remember { mutableStateOf<FavoritePickerState?>(null) }
+    var batchPlaylistActionState by remember { mutableStateOf<BatchPlaylistActionState?>(null) }
     var currentSongSnapshot by remember { mutableStateOf<Song?>(null) }
     var playbackQueue by remember { mutableStateOf<List<Song>>(emptyList()) }
     var playbackHistory by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var queuedNextSong by remember { mutableStateOf<Song?>(null) }
+    var queuedPrioritySongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var modeHintText by remember { mutableStateOf<String?>(null) }
     var modeHintVersion by remember { mutableIntStateOf(0) }
     var logoutConfirmVisible by remember { mutableStateOf(false) }
@@ -343,6 +441,7 @@ fun MusicApp(
     var shouldResumeAfterFocusLoss by remember { mutableStateOf(false) }
     var resumePositionMs by remember { mutableStateOf<Long?>(null) }
     var playbackRequestToken by remember { mutableIntStateOf(0) }
+    var playbackSessionSyncVersion by remember { mutableIntStateOf(0) }
     var playerOpenNonce by remember { mutableIntStateOf(0) }
     var transitionUnderlay by remember { mutableStateOf<TransitionUnderlay?>(null) }
     var handlePlaybackCompletion: (() -> Unit)? = null
@@ -637,6 +736,42 @@ fun MusicApp(
         }
     }
 
+    fun persistSearchHistory(history: List<String>) {
+        searchHistory = history.take(10)
+        preferences.edit()
+            .putString(SearchHistoryPreferenceKey, serializeStringList(searchHistory))
+            .apply()
+    }
+
+    fun rememberSearchKeyword(keyword: String) {
+        val normalizedKeyword = keyword.trim()
+        if (normalizedKeyword.isBlank()) return
+        persistSearchHistory(
+            listOf(normalizedKeyword) + searchHistory.filterNot {
+                it.equals(normalizedKeyword, ignoreCase = true)
+            }
+        )
+    }
+
+    fun currentResolvedQueue(): List<Song> {
+        val explicitQueue = playbackQueue.distinctBy { it.stableKey }
+        if (explicitQueue.isNotEmpty()) return explicitQueue
+        if (currentSourcePlaylistId != 0) {
+            val playlistQueue = playlists.firstOrNull { it.id == currentSourcePlaylistId }
+                ?.songs
+                .orEmpty()
+                .distinctBy { it.stableKey }
+            if (playlistQueue.isNotEmpty()) return playlistQueue
+        }
+        val searchQueue = searchState.results.distinctBy { it.stableKey }
+        if (searchQueue.isNotEmpty()) return searchQueue
+        return listOfNotNull(currentSongSnapshot)
+    }
+
+    fun requestPlaybackSessionSync() {
+        playbackSessionSyncVersion += 1
+    }
+
     fun showMessage(message: String) {
         playbackState = PlaybackUiState(message = message)
         modeHintText = message
@@ -646,11 +781,11 @@ fun MusicApp(
     val allPlayableSongs = remember(searchState.results, playlists.toList()) {
         (searchState.results + playlists.flatMap { it.songs }).distinctBy { it.stableKey }
     }
-    val activeQueue = playbackQueue.takeIf { it.isNotEmpty() } ?: allPlayableSongs
+    val activeQueue = currentResolvedQueue()
     val currentSong = allPlayableSongs.firstOrNull { it.id == currentSongId }
         ?: currentSongSnapshot?.takeIf { it.id == currentSongId }
     val activePlayerSong = currentSong ?: currentSongSnapshot
-    val displayPlayQueue = playbackQueue.takeIf { it.isNotEmpty() } ?: listOfNotNull(activePlayerSong)
+    val displayPlayQueue = activeQueue.takeIf { it.isNotEmpty() } ?: listOfNotNull(activePlayerSong)
     var miniPlayerArtworkRotationDegrees by remember { mutableFloatStateOf(0f) }
     val latestActivePlayerSong by rememberUpdatedState(activePlayerSong)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
@@ -788,8 +923,8 @@ fun MusicApp(
         }
     }
 
-    LaunchedEffect(activePlayerSong?.stableKey, isPlaying) {
-        if (activePlayerSong == null || !isPlaying) return@LaunchedEffect
+    LaunchedEffect(activePlayerSong?.stableKey, isPlaying, miniPlayerVisible, isPlayerRoute) {
+        if (activePlayerSong == null || !isPlaying || (!miniPlayerVisible && !isPlayerRoute)) return@LaunchedEffect
         var lastFrameNanos = 0L
         while (isActive) {
             withFrameNanos { frameNanos ->
@@ -923,11 +1058,15 @@ fun MusicApp(
     }
 
     fun updatePlaybackSource(sourcePlaylistId: Int) {
+        val sourceChanged = currentSourcePlaylistId != sourcePlaylistId
         currentSourcePlaylistId = sourcePlaylistId
         if (sourcePlaylistId != 0) {
             syncPlaybackQueueWithPlaylist(sourcePlaylistId)
         } else {
             syncPlaybackQueueWithSearchResults()
+        }
+        if (sourceChanged) {
+            queuedPrioritySongs = emptyList()
         }
     }
 
@@ -943,7 +1082,9 @@ fun MusicApp(
         return previous
     }
 
-    fun enqueueAsNext(song: Song, preferredPlaylistId: Int? = null) {
+    fun enqueueSongsAsNext(songs: List<Song>, preferredPlaylistId: Int? = null) {
+        val songsToInsert = songs.distinctBy { it.stableKey }
+        if (songsToInsert.isEmpty()) return
         if (preferredPlaylistId != null && currentSourcePlaylistId == 0) {
             currentSourcePlaylistId = preferredPlaylistId
             syncPlaybackQueueWithPlaylist(preferredPlaylistId)
@@ -961,20 +1102,28 @@ fun MusicApp(
         }.distinctBy { it.stableKey }
 
         if (baseQueue.isEmpty()) {
-            playbackQueue = listOf(song)
-            queuedNextSong = song
+            playbackQueue = songsToInsert
+            queuedPrioritySongs = songsToInsert
             return
         }
 
         val mutableQueue = baseQueue.toMutableList()
-        mutableQueue.removeAll { it.isSameMedia(song) }
+        mutableQueue.removeAll { queued ->
+            songsToInsert.any { it.isSameMedia(queued) }
+        }
         val currentIndex = mutableQueue.indexOfFirst { queued ->
             currentSongSnapshot?.let { queued.isSameMedia(it) } == true
         }
         val insertIndex = if (currentIndex >= 0) currentIndex + 1 else 1.coerceAtMost(mutableQueue.size)
-        mutableQueue.add(insertIndex.coerceAtMost(mutableQueue.size), song)
+        mutableQueue.addAll(insertIndex.coerceAtMost(mutableQueue.size), songsToInsert)
         playbackQueue = mutableQueue
-        queuedNextSong = song
+        queuedPrioritySongs = songsToInsert + queuedPrioritySongs.filterNot { queued ->
+            songsToInsert.any { it.isSameMedia(queued) }
+        }
+    }
+
+    fun enqueueAsNext(song: Song, preferredPlaylistId: Int? = null) {
+        enqueueSongsAsNext(listOf(song), preferredPlaylistId)
     }
 
     fun startMockPlayback(song: Song) {
@@ -990,6 +1139,7 @@ fun MusicApp(
         progress = 0f
         isPlaying = true
         playbackState = PlaybackUiState()
+        requestPlaybackSessionSync()
     }
 
     fun toggleMockPlayback(song: Song) {
@@ -1003,6 +1153,7 @@ fun MusicApp(
             } else {
                 requestPlaybackAudioFocus()
             }
+            requestPlaybackSessionSync()
         }
     }
 
@@ -1011,6 +1162,7 @@ fun MusicApp(
         if (progress >= 1f) {
             isPlaying = false
         }
+        requestPlaybackSessionSync()
     }
 
     fun startResolvedPlayback(
@@ -1029,7 +1181,8 @@ fun MusicApp(
         }
         isPlaying = false
         isResolvedPlayerPrepared = false
-        playbackState = PlaybackUiState(message = "正在解析 B 站高音质音频…", isBuffering = true)
+        playbackState = PlaybackUiState(message = "正在解析 B 站音频…", isBuffering = true)
+        requestPlaybackSessionSync()
         if (!requestPlaybackAudioFocus()) {
             playbackState = PlaybackUiState(message = "当前无法获取音频焦点")
             return
@@ -1075,6 +1228,7 @@ fun MusicApp(
                     playbackState = PlaybackUiState(
                         message = source.qualityLabel?.let { "正在播放 $it 音质" }
                     )
+                    requestPlaybackSessionSync()
                     if (activeQueue.size > 1) {
                         val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(song) }.coerceAtLeast(0)
                         val nextCandidate = activeQueue[(currentIndex + 1) % activeQueue.size]
@@ -1090,6 +1244,7 @@ fun MusicApp(
                         ?: initialPositionMs
                     isResolvedPlayerPrepared = false
                     isPlaying = false
+                    requestPlaybackSessionSync()
                     if (!forceRefreshSource) {
                         playbackState = PlaybackUiState(message = "音源已失效，正在重新获取…", isBuffering = true)
                         startResolvedPlayback(
@@ -1123,6 +1278,7 @@ fun MusicApp(
                 progress = 0f
                 abandonPlaybackAudioFocus()
                 playbackState = PlaybackUiState(message = it.message ?: "音频解析失败")
+                requestPlaybackSessionSync()
             }
         }
     }
@@ -1130,23 +1286,29 @@ fun MusicApp(
     fun playSong(
         song: Song,
         sourcePlaylistId: Int? = null,
-        addCurrentToHistory: Boolean = true
+        addCurrentToHistory: Boolean = true,
+        forceRestart: Boolean = false
     ) {
         currentSongSnapshot?.takeIf {
             addCurrentToHistory &&
                 !it.isSameMedia(song)
         }?.let(::rememberPlaybackHistory)
-        if (currentSongSnapshot?.isSameMedia(song) != true) {
+        if (currentSongSnapshot?.isSameMedia(song) != true || forceRestart) {
             resumePositionMs = null
         }
         currentSongSnapshot = song
-        if (queuedNextSong?.isSameMedia(song) == true) {
-            queuedNextSong = null
+        queuedPrioritySongs.indexOfFirst { it.isSameMedia(song) }
+            .takeIf { it >= 0 }
+            ?.let { priorityIndex ->
+                queuedPrioritySongs = queuedPrioritySongs.drop(priorityIndex + 1)
+            }
+        if (forceRestart) {
+            queuedPrioritySongs = emptyList()
         }
         if (sourcePlaylistId != null) {
             updatePlaybackSource(sourcePlaylistId)
         }
-        val queueSnapshot = playbackQueue.takeIf { it.isNotEmpty() }
+        val queueSnapshot = currentResolvedQueue().takeIf { it.isNotEmpty() }
         if (!queueSnapshot.isNullOrEmpty()) {
             val currentIndex = queueSnapshot.indexOfFirst { it.isSameMedia(song) }.coerceAtLeast(0)
             val preloadCandidates = buildList<Song> {
@@ -1174,20 +1336,23 @@ fun MusicApp(
                 }
             }
         }
+        requestPlaybackSessionSync()
         if (song.streamInfo != null) startResolvedPlayback(song, initialPositionMs = resumePositionMs) else startMockPlayback(song)
     }
 
     fun playSongAndOpenPlayer(
         song: Song,
         sourcePlaylistId: Int? = null,
-        addCurrentToHistory: Boolean = true
+        addCurrentToHistory: Boolean = true,
+        forceRestart: Boolean = false
     ) {
         sourcePlaylistId?.let(::updatePlaybackSource)
-        if (activePlayerSong?.let { song.isSameMedia(it) } != true) {
-            playSong(song, addCurrentToHistory = addCurrentToHistory)
+        if (forceRestart || activePlayerSong?.let { song.isSameMedia(it) } != true) {
+            playSong(song, addCurrentToHistory = addCurrentToHistory, forceRestart = forceRestart)
         } else {
             currentSongId = song.id
             currentSongSnapshot = song
+            requestPlaybackSessionSync()
         }
         openPlayerFullscreen(song)
     }
@@ -1205,6 +1370,7 @@ fun MusicApp(
                 isPlaying = false
                 shouldResumeAfterFocusLoss = false
                 abandonPlaybackAudioFocus()
+                requestPlaybackSessionSync()
             } else if (isResolvedPlayerPrepared) {
                 if (!requestPlaybackAudioFocus()) {
                     playbackState = PlaybackUiState(message = "当前无法获取音频焦点")
@@ -1213,6 +1379,7 @@ fun MusicApp(
                 runCatching {
                     mediaPlayer.start()
                     isPlaying = true
+                    requestPlaybackSessionSync()
                 }.onFailure {
                     isResolvedPlayerPrepared = false
                     startResolvedPlayback(song, initialPositionMs = resumePositionMs)
@@ -1234,6 +1401,7 @@ fun MusicApp(
                     mediaPlayer.seekTo(target)
                     progress = value.coerceIn(0f, 1f)
                     resumePositionMs = target.toLong()
+                    requestPlaybackSessionSync()
                 }
             }
         } else {
@@ -1268,6 +1436,7 @@ fun MusicApp(
                 }
                 resumePositionMs = targetMs
                 playbackState = PlaybackUiState(message = "已切换到章节：${chapter.title}")
+                requestPlaybackSessionSync()
             }.onFailure {
                 startResolvedPlayback(song, initialPositionMs = targetMs, forceRefreshSource = true)
             }
@@ -1277,11 +1446,11 @@ fun MusicApp(
     }
 
     fun nextSong(from: Song): Song {
-        queuedNextSong?.let { queued ->
-            if (!queued.isSameMedia(from)) {
-                return queued
-            }
-            queuedNextSong = null
+        queuedPrioritySongs.firstOrNull()
+            ?.takeUnless { it.isSameMedia(from) }
+            ?.let { return it }
+        if (queuedPrioritySongs.firstOrNull()?.isSameMedia(from) == true) {
+            queuedPrioritySongs = queuedPrioritySongs.drop(1)
         }
         if (activeQueue.isEmpty()) {
             return from
@@ -1397,6 +1566,15 @@ fun MusicApp(
         }
     }
 
+    fun selectPlaylistStartSong(playlistSongs: List<Song>): Song? {
+        val distinctSongs = playlistSongs.distinctBy { it.stableKey }
+        return when (playbackMode) {
+            PlaybackMode.SHUFFLE -> distinctSongs.randomOrNull()
+            PlaybackMode.SEQUENCE,
+            PlaybackMode.SINGLE_LOOP -> distinctSongs.firstOrNull()
+        }
+    }
+
 
     fun startWebLogin() {
         loginState = loginState.copy(
@@ -1470,6 +1648,7 @@ fun MusicApp(
             )
             return
         }
+        rememberSearchKeyword(normalizedKeyword)
         scope.launch {
             searchState = searchState.copy(
                 isLoading = true,
@@ -1548,7 +1727,19 @@ fun MusicApp(
         CookieManager.getInstance().flush()
         playlists.clear()
         playbackQueue = emptyList()
+        queuedPrioritySongs = emptyList()
         currentSourcePlaylistId = 0
+        currentSongId = 0
+        currentSongSnapshot = null
+        progress = 0f
+        isPlaying = false
+        preferences.edit()
+            .remove(PlaybackSessionSongPreferenceKey)
+            .remove(PlaybackSessionQueuePreferenceKey)
+            .remove(PlaybackSessionSourcePreferenceKey)
+            .remove(PlaybackSessionProgressPreferenceKey)
+            .remove(PlaybackSessionWasPlayingPreferenceKey)
+            .apply()
         loginState = LoginUiState(statusText = "已退出登录")
         showMessage("已退出登录")
     }
@@ -1589,9 +1780,9 @@ fun MusicApp(
         }
     }
 
-    LaunchedEffect(mediaPlayer, currentSongId, isPlaying) {
+    LaunchedEffect(mediaPlayer, currentSongId, isPlaying, isPlayerRoute) {
         while (true) {
-            delay(500)
+            delay(if (isPlayerRoute) 350 else 900)
             if (mediaPlayer.isPlaying) {
                 val duration = mediaPlayer.duration.takeIf { it > 0 } ?: continue
                 progress = (mediaPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
@@ -1608,6 +1799,36 @@ fun MusicApp(
             } else if (isPlaying && progress < 0.999f) {
                 isPlaying = false
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (currentSongSnapshot != null) return@LaunchedEffect
+        val restoredSong = parseSong(
+            runCatching {
+                preferences.getString(PlaybackSessionSongPreferenceKey, null)?.let(::JSONObject)
+            }.getOrNull()
+        )
+        val restoredQueue = parseSongs(preferences.getString(PlaybackSessionQueuePreferenceKey, null))
+        val restoredSourcePlaylistId = preferences.getInt(PlaybackSessionSourcePreferenceKey, 0)
+        val restoredProgress = preferences.getFloat(PlaybackSessionProgressPreferenceKey, 0f).coerceIn(0f, 1f)
+        val restoredWasPlaying = preferences.getBoolean(PlaybackSessionWasPlayingPreferenceKey, false)
+        if (restoredSong != null) {
+            currentSongSnapshot = restoredSong
+            currentSongId = restoredSong.id
+            playbackQueue = restoredQueue
+            currentSourcePlaylistId = restoredSourcePlaylistId
+            progress = restoredProgress
+            resumePositionMs = if (restoredSong.durationSeconds > 0) {
+                (restoredSong.durationSeconds * 1000f * restoredProgress).toLong().takeIf { it > 0L }
+            } else {
+                null
+            }
+            isPlaying = false
+            if (restoredWasPlaying) {
+                playbackState = PlaybackUiState(message = "已恢复上次播放进度")
+            }
+            requestPlaybackSessionSync()
         }
     }
 
@@ -1652,6 +1873,37 @@ fun MusicApp(
             selectedLimit = artworkCacheLimit,
             currentUsageBytes = usage
         )
+    }
+
+    LaunchedEffect(activePlayerSong?.stableKey, currentSourcePlaylistId, playbackQueue) {
+        val song = activePlayerSong
+        if (song == null) {
+            preferences.edit()
+                .remove(PlaybackSessionSongPreferenceKey)
+                .remove(PlaybackSessionQueuePreferenceKey)
+                .remove(PlaybackSessionSourcePreferenceKey)
+                .apply()
+            return@LaunchedEffect
+        }
+        preferences.edit()
+            .putString(PlaybackSessionSongPreferenceKey, song.toJson().toString())
+            .putString(
+                PlaybackSessionQueuePreferenceKey,
+                serializeSongs(playbackQueue.take(200))
+            )
+            .putInt(PlaybackSessionSourcePreferenceKey, currentSourcePlaylistId)
+            .apply()
+    }
+
+    LaunchedEffect(
+        activePlayerSong?.stableKey,
+        isPlaying,
+        ((activePlayerSong?.durationSeconds ?: 0) * progress).toInt() / 5
+    ) {
+        preferences.edit()
+            .putFloat(PlaybackSessionProgressPreferenceKey, progress.coerceIn(0f, 1f))
+            .putBoolean(PlaybackSessionWasPlayingPreferenceKey, isPlaying)
+            .apply()
     }
 
     LaunchedEffect(playlists.toList(), currentSourcePlaylistId) {
@@ -1707,11 +1959,13 @@ fun MusicApp(
         }
     }
 
-    LaunchedEffect(activePlayerSong?.id, isPlaying, progress) {
+    LaunchedEffect(activePlayerSong?.stableKey, isPlaying, playbackSessionSyncVersion) {
         val song = activePlayerSong
         if (song == null) {
             context.stopService(Intent(context, PlaybackControlService::class.java))
         } else {
+            val currentPosition = runCatching { mediaPlayer.currentPosition.toLong() }
+                .getOrElse { (song.durationSeconds * 1000L * progress.coerceIn(0f, 1f)).toLong() }
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, PlaybackControlService::class.java).apply {
@@ -1723,7 +1977,7 @@ fun MusicApp(
                     putExtra(PlaybackControlService.EXTRA_DURATION, song.durationSeconds * 1000L)
                     putExtra(
                         PlaybackControlService.EXTRA_POSITION,
-                        (song.durationSeconds * 1000L * progress.coerceIn(0f, 1f)).toLong()
+                        currentPosition
                     )
                 }
             )
@@ -1765,9 +2019,13 @@ fun MusicApp(
                                 darkTheme = darkTheme,
                                 bottomContentPadding = underlayBottomContentPadding,
                                 initialScrollSnapshot = underlay.scrollSnapshot,
+                                searchHistory = emptyList(),
                                 onKeywordChange = {},
                                 onSearch = {},
                                 onLoadMore = {},
+                                onHistorySelected = {},
+                                onRemoveHistoryItem = {},
+                                onClearHistory = {},
                                 onToggleFavorite = {},
                                 onPlaySong = {},
                                 onScrollSnapshotChange = {}
@@ -1789,6 +2047,9 @@ fun MusicApp(
                                         onPlaySong = {},
                                         onRetryLoad = {},
                                         onPlayNext = {},
+                                        onBatchPlayNext = {},
+                                        onBatchCopy = {},
+                                        onBatchMove = {},
                                         onBatchRemove = {},
                                         onScrollSnapshotChange = {}
                                     )
@@ -1855,6 +2116,7 @@ fun MusicApp(
                             darkTheme = darkTheme,
                             bottomContentPadding = pageBottomContentPadding,
                             initialScrollSnapshot = searchScrollSnapshot,
+                            searchHistory = searchHistory,
                             onKeywordChange = { keyword ->
                                 searchState = searchState.copy(keyword = keyword)
                             },
@@ -1862,6 +2124,16 @@ fun MusicApp(
                                 searchSongs(searchState.keyword)
                             },
                             onLoadMore = { loadMoreSearchSongs() },
+                            onHistorySelected = { keyword ->
+                                searchState = searchState.copy(keyword = keyword)
+                                searchSongs(keyword)
+                            },
+                            onRemoveHistoryItem = { keyword ->
+                                persistSearchHistory(searchHistory.filterNot { it == keyword })
+                            },
+                            onClearHistory = {
+                                persistSearchHistory(emptyList())
+                            },
                             onToggleFavorite = { id ->
                                 allPlayableSongs.firstOrNull { it.id == id }?.let(::openFavoritePicker)
                             },
@@ -2297,21 +2569,24 @@ fun MusicApp(
                             onBack = { navController.popBackStack() },
                             onPlayAll = {
                                 val latestPlaylist = playlists.firstOrNull { it.id == playlist.id } ?: playlist
-                                if (latestPlaylist.songs.isNotEmpty()) {
-                                    latestPlaylist.songs.firstOrNull()?.let { firstSong ->
+                                val startPlaylistPlayback: (Playlist) -> Unit = { playablePlaylist ->
+                                    updatePlaybackSource(playablePlaylist.id)
+                                    queuedPrioritySongs = emptyList()
+                                    playbackHistory = emptyList()
+                                    selectPlaylistStartSong(playablePlaylist.songs)?.let { startSong ->
                                         playSongAndOpenPlayer(
-                                            song = firstSong,
-                                            sourcePlaylistId = latestPlaylist.id
+                                            song = startSong,
+                                            sourcePlaylistId = playablePlaylist.id,
+                                            addCurrentToHistory = false,
+                                            forceRestart = true
                                         )
                                     }
+                                }
+                                if (latestPlaylist.songs.isNotEmpty()) {
+                                    startPlaylistPlayback(latestPlaylist)
                                 } else {
                                     ensurePlaylistSongsLoaded(playlist.id) { loadedPlaylist ->
-                                        loadedPlaylist.songs.firstOrNull()?.let { firstSong ->
-                                            playSongAndOpenPlayer(
-                                                song = firstSong,
-                                                sourcePlaylistId = loadedPlaylist.id
-                                            )
-                                        }
+                                        startPlaylistPlayback(loadedPlaylist)
                                     }
                                 }
                             },
@@ -2327,6 +2602,42 @@ fun MusicApp(
                             onPlayNext = { song ->
                                 enqueueAsNext(song, preferredPlaylistId = playlist.id)
                                 showMessage("已添加到下一首播放")
+                            },
+                            onBatchPlayNext = { songs ->
+                                enqueueSongsAsNext(songs, preferredPlaylistId = playlist.id)
+                                showMessage("已添加 ${songs.size} 首到下一首播放")
+                            },
+                            onBatchCopy = { songs ->
+                                val hasTarget = playlists.any {
+                                    it.remoteMediaId != null &&
+                                        !hiddenPlaylistIds.contains(it.id) &&
+                                        it.id != playlist.id
+                                }
+                                if (!hasTarget) {
+                                    showMessage("当前没有可用的目标歌单")
+                                } else {
+                                    batchPlaylistActionState = BatchPlaylistActionState(
+                                        sourcePlaylistId = playlist.id,
+                                        songs = songs,
+                                        action = BatchPlaylistAction.COPY
+                                    )
+                                }
+                            },
+                            onBatchMove = { songs ->
+                                val hasTarget = playlists.any {
+                                    it.remoteMediaId != null &&
+                                        !hiddenPlaylistIds.contains(it.id) &&
+                                        it.id != playlist.id
+                                }
+                                if (!hasTarget) {
+                                    showMessage("当前没有可用的目标歌单")
+                                } else {
+                                    batchPlaylistActionState = BatchPlaylistActionState(
+                                        sourcePlaylistId = playlist.id,
+                                        songs = songs,
+                                        action = BatchPlaylistAction.MOVE
+                                    )
+                                }
                             },
                             onBatchRemove = { songs ->
                                 scope.launch {
@@ -2532,11 +2843,71 @@ fun MusicApp(
                 )
             }
 
+            batchPlaylistActionState?.let { batchState ->
+                BatchPlaylistSelectionSheet(
+                    darkTheme = darkTheme,
+                    title = if (batchState.action == BatchPlaylistAction.COPY) "复制到歌单" else "移动到歌单",
+                    playlists = playlists.filter {
+                        it.remoteMediaId != null &&
+                            !hiddenPlaylistIds.contains(it.id) &&
+                            it.id != batchState.sourcePlaylistId
+                    },
+                    onDismiss = { batchPlaylistActionState = null },
+                    onSelectPlaylist = { targetPlaylist ->
+                        val actionState = batchPlaylistActionState ?: return@BatchPlaylistSelectionSheet
+                        batchPlaylistActionState = null
+                        scope.launch {
+                            val sourcePlaylist = playlists.firstOrNull { it.id == actionState.sourcePlaylistId && it.remoteMediaId != null }
+                                ?: return@launch
+                            var updatedTargetPlaylist = targetPlaylist
+                            actionState.songs.forEach { song ->
+                                runCatching {
+                                    BiliIntegration.addSongToFavoriteFolder(updatedTargetPlaylist, song)
+                                }.onSuccess { refreshedTarget ->
+                                    updatedTargetPlaylist = refreshedTarget
+                                }.onFailure { error ->
+                                    playbackState = PlaybackUiState(message = error.message ?: "批量操作失败")
+                                    return@launch
+                                }
+                            }
+                            replacePlaylist(updatedTargetPlaylist)
+                            var updatedSourcePlaylist = sourcePlaylist
+                            if (actionState.action == BatchPlaylistAction.MOVE) {
+                                actionState.songs.forEach { song ->
+                                    runCatching {
+                                        BiliIntegration.removeSongFromFavoriteFolder(updatedSourcePlaylist, song)
+                                    }.onSuccess { refreshedSource ->
+                                        updatedSourcePlaylist = refreshedSource
+                                    }.onFailure { error ->
+                                        playbackState = PlaybackUiState(message = error.message ?: "批量移动失败")
+                                        return@launch
+                                    }
+                                }
+                                replacePlaylist(updatedSourcePlaylist)
+                                if (currentSourcePlaylistId == updatedSourcePlaylist.id) {
+                                    syncPlaybackQueueWithPlaylist(updatedSourcePlaylist.id)
+                                }
+                            }
+                            if (currentSourcePlaylistId == updatedTargetPlaylist.id) {
+                                syncPlaybackQueueWithPlaylist(updatedTargetPlaylist.id)
+                            }
+                            showMessage(
+                                if (actionState.action == BatchPlaylistAction.COPY) {
+                                    "已复制 ${actionState.songs.size} 首到 ${targetPlaylist.name}"
+                                } else {
+                                    "已移动 ${actionState.songs.size} 首到 ${targetPlaylist.name}"
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+
             if (clearCacheConfirmVisible) {
                 AlertDialog(
                     onDismissRequest = { clearCacheConfirmVisible = false },
                     title = { Text("清理缓存") },
-                    text = { Text("确定清理封面缓存吗？在线音源不会离线保存到本地。") },
+                    text = { Text("确定清理封面缓存吗？这里只有图片缓存，清理后不会删除登录态，也不会影响在线音源播放。") },
                     confirmButton = {
                         TextButton(
                             onClick = {
