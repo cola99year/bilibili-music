@@ -17,15 +17,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DensityMedium
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.foundation.shape.CircleShape
@@ -128,7 +128,7 @@ fun PlaylistDetailPage(
                 .padding(16.dp)
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
             SearchField(
                 value = keyword,
@@ -437,7 +437,7 @@ private fun BatchActionBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         BatchActionItem(
-            icon = Icons.Default.PlaylistPlay,
+            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
             label = "下一首播放",
             enabled = enabled,
             darkTheme = darkTheme,

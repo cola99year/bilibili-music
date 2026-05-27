@@ -17,7 +17,8 @@ data class LoginUiState(
 
 data class PlaybackUiState(
     val message: String? = null,
-    val isBuffering: Boolean = false
+    val isBuffering: Boolean = false,
+    val currentAudioQualityLabel: String? = null
 )
 
 enum class PlaybackMode {
@@ -50,6 +51,31 @@ enum class PlayerArtworkStyle(
             return entries.firstOrNull { it.name == value } ?: ROUNDED_SQUARE
         }
     }
+}
+
+enum class PlayerBackgroundStyle(
+    val label: String,
+    val description: String
+) {
+    DYNAMIC_PALETTE(
+        label = "动态取色",
+        description = "根据当前封面取色生成渐变背景"
+    ),
+    BLURRED_COVER(
+        label = "模糊封面",
+        description = "使用当前封面全屏铺底，并叠加模糊氛围"
+    );
+
+    companion object {
+        fun fromStored(value: String?): PlayerBackgroundStyle {
+            return entries.firstOrNull { it.name == value } ?: DYNAMIC_PALETTE
+        }
+    }
+}
+
+enum class PlayerContentMode {
+    ARTWORK,
+    VIDEO
 }
 
 data class CacheSettingsUiState(

@@ -3,6 +3,7 @@ package com.codex.musicprototype
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.media.AudioFocusRequest
 import android.media.AudioAttributes
 import android.media.AudioManager
@@ -10,14 +11,18 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.WindowManager
 import android.webkit.CookieManager
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -26,12 +31,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -41,23 +42,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -79,263 +78,11 @@ import com.codex.musicprototype.ui.theme.Zinc950
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 
-private data class TransitionUnderlay(
-    val route: String,
-    val playlistId: Int? = null,
-    val scrollSnapshot: ListScrollSnapshot = ListScrollSnapshot()
-)
-
-private enum class BatchPlaylistAction {
-    COPY,
-    MOVE
-}
-
-private data class BatchPlaylistActionState(
-    val sourcePlaylistId: Int,
-    val songs: List<Song>,
-    val action: BatchPlaylistAction
-)
-
-data class ListScrollSnapshot(
-    val firstVisibleItemIndex: Int = 0,
-    val firstVisibleItemScrollOffset: Int = 0
-)
-
-private const val PlaylistCoverCachePreferenceKey = "playlist_cover_cache"
-private const val SearchHistoryPreferenceKey = "search_history"
-private const val PlaybackSessionSongPreferenceKey = "playback_session_song"
-private const val PlaybackSessionQueuePreferenceKey = "playback_session_queue"
-private const val PlaybackSessionSourcePreferenceKey = "playback_session_source"
-private const val PlaybackSessionProgressPreferenceKey = "playback_session_progress"
-private const val PlaybackSessionWasPlayingPreferenceKey = "playback_session_was_playing"
-
-private fun parsePlaylistCoverCache(raw: String?): Map<Int, String> {
-    if (raw.isNullOrBlank()) return emptyMap()
-    val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
-    return buildMap {
-        json.keys().forEach { key ->
-            key.toIntOrNull()?.let { playlistId ->
-                json.optString(key)
-                    .takeIf { it.isNotBlank() }
-                    ?.let { coverUrl -> put(playlistId, coverUrl) }
-            }
-        }
-    }
-}
-
-private fun serializePlaylistCoverCache(cache: Map<Int, String>): String {
-    return JSONObject().apply {
-        cache.forEach { (playlistId, coverUrl) ->
-            put(playlistId.toString(), coverUrl)
-        }
-    }.toString()
-}
-
-private fun Song.toJson(): JSONObject = JSONObject().apply {
-    put("id", id)
-    put("title", title)
-    put("artist", artist)
-    put("album", album)
-    put("durationSeconds", durationSeconds)
-    put("coverUrl", coverUrl)
-    put("sourceUrl", sourceUrl)
-    streamInfo?.let { info ->
-        put(
-            "streamInfo",
-            JSONObject().apply {
-                put("bvid", info.bvid)
-                put("cid", info.cid)
-            }
-        )
-    }
-}
-
-private fun parseSong(raw: JSONObject?): Song? {
-    if (raw == null) return null
-    val id = raw.optInt("id", 0)
-    val title = raw.optString("title")
-    if (id == 0 || title.isBlank()) return null
-    val streamInfoJson = raw.optJSONObject("streamInfo")
-    return Song(
-        id = id,
-        title = title,
-        artist = raw.optString("artist"),
-        album = raw.optString("album"),
-        durationSeconds = raw.optInt("durationSeconds", 0).coerceAtLeast(0),
-        streamInfo = streamInfoJson?.optString("bvid")
-            ?.takeIf { it.isNotBlank() }
-            ?.let { bvid ->
-                BiliStreamInfo(
-                    bvid = bvid,
-                    cid = streamInfoJson.optLong("cid").takeIf { it > 0 }
-                )
-            },
-        coverUrl = raw.optString("coverUrl").takeIf { it.isNotBlank() },
-        sourceUrl = raw.optString("sourceUrl").takeIf { it.isNotBlank() }
-    )
-}
-
-private fun serializeSongs(songs: List<Song>): String = JSONArray().apply {
-    songs.forEach { put(it.toJson()) }
-}.toString()
-
-private fun parseSongs(raw: String?): List<Song> {
-    if (raw.isNullOrBlank()) return emptyList()
-    val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-    return buildList {
-        for (index in 0 until array.length()) {
-            parseSong(array.optJSONObject(index))?.let(::add)
-        }
-    }
-}
-
-private fun serializeStringList(values: List<String>): String = JSONArray().apply {
-    values.forEach(::put)
-}.toString()
-
-private fun parseStringList(raw: String?): List<String> {
-    if (raw.isNullOrBlank()) return emptyList()
-    val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-    return buildList {
-        for (index in 0 until array.length()) {
-            array.optString(index)
-                .takeIf { it.isNotBlank() }
-                ?.let(::add)
-        }
-    }
-}
-
-private class BottomChromeState(
-    initialIsPlayerRoute: Boolean,
-    initialBottomChromeVisible: Boolean,
-    initialTabsVisible: Boolean,
-    initialMiniPlayerVisible: Boolean,
-    initialSong: Song?
-) {
-    var ready by mutableStateOf(!initialIsPlayerRoute && initialBottomChromeVisible)
-        private set
-    var displayed by mutableStateOf(initialBottomChromeVisible)
-        private set
-    var displayedTabsVisible by mutableStateOf(initialTabsVisible)
-        private set
-    var displayedMiniPlayerVisible by mutableStateOf(initialMiniPlayerVisible)
-        private set
-    var displayedMiniPlayerSong by mutableStateOf(initialSong)
-        private set
-    var heightPx by mutableIntStateOf(0)
-    val offsetPx = Animatable(0f)
-    val alpha = Animatable(1f)
-    private var previousIsPlayerRoute by mutableStateOf(initialIsPlayerRoute)
-
-    suspend fun syncVisibility(
-        isPlayerRoute: Boolean,
-        bottomChromeVisible: Boolean,
-        tabsVisible: Boolean,
-        miniPlayerVisible: Boolean,
-        currentSong: Song?,
-        shouldDelayHide: Boolean,
-        hiddenOffsetPx: Float,
-        revealDelayMs: Long,
-        revealDurationMs: Int
-    ) {
-        if (!bottomChromeVisible) {
-            if (shouldDelayHide && displayed) {
-                alpha.stop()
-                alpha.snapTo(1f)
-                alpha.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 180)
-                )
-                displayed = false
-                displayedTabsVisible = false
-                displayedMiniPlayerVisible = false
-                displayedMiniPlayerSong = null
-                alpha.snapTo(1f)
-            } else {
-                displayed = false
-                displayedTabsVisible = false
-                displayedMiniPlayerVisible = false
-                displayedMiniPlayerSong = null
-            }
-            ready = false
-        } else if (previousIsPlayerRoute) {
-            displayed = true
-            displayedTabsVisible = tabsVisible
-            displayedMiniPlayerVisible = miniPlayerVisible
-            displayedMiniPlayerSong = currentSong
-            alpha.snapTo(1f)
-            offsetPx.stop()
-            offsetPx.snapTo(
-                heightPx.takeIf { it > 0 }?.toFloat()?.plus(hiddenOffsetPx * 0.12f)
-                    ?: hiddenOffsetPx
-            )
-            delay(revealDelayMs)
-            ready = true
-            offsetPx.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = revealDurationMs)
-            )
-        } else {
-            displayed = true
-            displayedTabsVisible = tabsVisible
-            displayedMiniPlayerVisible = miniPlayerVisible
-            displayedMiniPlayerSong = currentSong
-            alpha.snapTo(1f)
-            ready = true
-            offsetPx.snapTo(0f)
-        }
-        previousIsPlayerRoute = isPlayerRoute
-    }
-
-    fun syncDisplayedContent(
-        isPlayerRoute: Boolean,
-        tabsVisible: Boolean,
-        miniPlayerVisible: Boolean,
-        currentSong: Song?
-    ) {
-        if (isPlayerRoute || !displayed) return
-        displayedTabsVisible = tabsVisible
-        displayedMiniPlayerVisible = miniPlayerVisible
-        displayedMiniPlayerSong = currentSong
-    }
-
-    suspend fun prepareForOverlayOpen(shouldAnimate: Boolean) {
-        if (!shouldAnimate) return
-        ready = false
-        runCatching {
-            offsetPx.stop()
-            offsetPx.snapTo(offsetPx.value.coerceAtLeast(0f))
-            offsetPx.animateTo(
-                targetValue = 48f,
-                animationSpec = tween(
-                    durationMillis = 52,
-                    easing = LinearEasing
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun rememberBottomChromeState(
-    isPlayerRoute: Boolean,
-    bottomChromeVisible: Boolean,
-    tabsVisible: Boolean,
-    miniPlayerVisible: Boolean,
-    currentSong: Song?
-): BottomChromeState = remember {
-    BottomChromeState(
-        initialIsPlayerRoute = isPlayerRoute,
-        initialBottomChromeVisible = bottomChromeVisible,
-        initialTabsVisible = tabsVisible,
-        initialMiniPlayerVisible = miniPlayerVisible,
-        initialSong = currentSong
-    )
-}
-
+/**
+ * 组装应用根状态、页面导航和播放控制。
+ */
 @Composable
 fun MusicApp(
     activity: Activity? = null
@@ -370,10 +117,23 @@ fun MusicApp(
     var keepPlayerScreenOn by rememberSaveable {
         mutableStateOf(preferences.getBoolean("keep_player_screen_on", false))
     }
+    var preferredAudioQualityKey by rememberSaveable {
+        mutableStateOf(preferences.getString("preferred_audio_quality_key", null))
+    }
     var playerArtworkStyle by rememberSaveable {
         mutableStateOf(
             PlayerArtworkStyle.fromStored(
                 preferences.getString("player_artwork_style", PlayerArtworkStyle.ROUNDED_SQUARE.name)
+            )
+        )
+    }
+    var playerBackgroundStyle by rememberSaveable {
+        mutableStateOf(
+            PlayerBackgroundStyle.fromStored(
+                preferences.getString(
+                    "player_background_style",
+                    PlayerBackgroundStyle.DYNAMIC_PALETTE.name
+                )
             )
         )
     }
@@ -412,6 +172,8 @@ fun MusicApp(
     var currentSongId by rememberSaveable { mutableIntStateOf(0) }
     var currentSourcePlaylistId by rememberSaveable { mutableIntStateOf(0) }
     var playbackMode by rememberSaveable { mutableStateOf(PlaybackMode.SEQUENCE) }
+    var preferredPlayerContentMode by rememberSaveable { mutableStateOf(PlayerContentMode.ARTWORK) }
+    var playerContentMode by rememberSaveable { mutableStateOf(PlayerContentMode.ARTWORK) }
     var isPlaying by rememberSaveable { mutableStateOf(false) }
     var progress by rememberSaveable { mutableFloatStateOf(0f) }
     var loginState by remember { mutableStateOf(LoginUiState()) }
@@ -425,6 +187,9 @@ fun MusicApp(
     }
     var currentChapters by remember { mutableStateOf<List<BiliChapter>>(emptyList()) }
     var chaptersLoading by remember { mutableStateOf(false) }
+    var audioQualityOptions by remember { mutableStateOf<List<BiliAudioQualityOption>>(emptyList()) }
+    var audioQualityOptionsLoading by remember { mutableStateOf(false) }
+    var audioQualitySheetForSongKey by remember { mutableStateOf<String?>(null) }
     var favoritePickerState by remember { mutableStateOf<FavoritePickerState?>(null) }
     var batchPlaylistActionState by remember { mutableStateOf<BatchPlaylistActionState?>(null) }
     var currentSongSnapshot by remember { mutableStateOf<Song?>(null) }
@@ -443,6 +208,11 @@ fun MusicApp(
     var playbackRequestToken by remember { mutableIntStateOf(0) }
     var playbackSessionSyncVersion by remember { mutableIntStateOf(0) }
     var playerOpenNonce by remember { mutableIntStateOf(0) }
+    var currentVideoSource by remember { mutableStateOf<BiliPlayableMediaSource?>(null) }
+    var isVideoPlayerPrepared by remember { mutableStateOf(false) }
+    var isVideoFullscreen by remember { mutableStateOf(false) }
+    var pendingVideoInitialSync by remember { mutableStateOf(false) }
+    var pendingVideoCatchUp by remember { mutableStateOf(false) }
     var transitionUnderlay by remember { mutableStateOf<TransitionUnderlay?>(null) }
     var handlePlaybackCompletion: (() -> Unit)? = null
     val audioManager = remember {
@@ -459,6 +229,9 @@ fun MusicApp(
             )
         }
     }
+    val videoPlayer = remember {
+        ExoPlayer.Builder(context).build()
+    }
     val focusChangeListener = remember {
         AudioManager.OnAudioFocusChangeListener { focusChange ->
             when (focusChange) {
@@ -466,8 +239,16 @@ fun MusicApp(
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     if (isPlaying) {
                         shouldResumeAfterFocusLoss = true
-                        resumePositionMs = runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
-                        runCatching { mediaPlayer.pause() }
+                        resumePositionMs = if (playerContentMode == PlayerContentMode.VIDEO) {
+                            runCatching { videoPlayer.currentPosition }.getOrNull()
+                        } else {
+                            runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
+                        }
+                        if (playerContentMode == PlayerContentMode.VIDEO) {
+                            runCatching { videoPlayer.pause() }
+                        } else {
+                            runCatching { mediaPlayer.pause() }
+                        }
                         isPlaying = false
                     }
                 }
@@ -476,7 +257,9 @@ fun MusicApp(
                     if (shouldResumeAfterFocusLoss && !allowAudioMixing) {
                         shouldResumeAfterFocusLoss = false
                         runCatching {
-                            if (isResolvedPlayerPrepared) {
+                            if (playerContentMode == PlayerContentMode.VIDEO && isVideoPlayerPrepared) {
+                                videoPlayer.play()
+                            } else if (isResolvedPlayerPrepared) {
                                 mediaPlayer.start()
                             }
                             isPlaying = true
@@ -487,6 +270,7 @@ fun MusicApp(
         }
     }
 
+    // 合并歌单新旧数据，并同步封面缓存。
     fun replacePlaylist(playlist: Playlist) {
         val existingPlaylist = playlists.firstOrNull { it.id == playlist.id }
         val mergedPlaylist = playlist.copy(
@@ -513,6 +297,7 @@ fun MusicApp(
         }
     }
 
+    // 为导入歌单补回本地已有封面，避免封面信息丢失。
     fun applyImportedPlaylistArtwork(importedPlaylists: List<Playlist>): List<Playlist> {
         val existingImported = playlists
             .filter { it.remoteMediaId != null }
@@ -525,6 +310,7 @@ fun MusicApp(
         }
     }
 
+    // 将歌单封面缓存回写到本地偏好设置。
     fun persistPlaylistCoverCacheFrom(playlists: List<Playlist>) {
         val nextCache = playlistCoverCache.toMutableMap()
         var changed = false
@@ -545,6 +331,7 @@ fun MusicApp(
             .apply()
     }
 
+    // 持久化远程歌单的当前排序结果。
     fun persistPlaylistOrder() {
         preferences.edit()
             .putString(
@@ -554,6 +341,7 @@ fun MusicApp(
             .apply()
     }
 
+    // 按本地已保存顺序重排新导入的远程歌单。
     fun applyImportedPlaylistOrder(importedPlaylists: List<Playlist>): List<Playlist> {
         if (playlistOrderIds.isEmpty()) return importedPlaylists
         val importedById = importedPlaylists.associateBy { it.id }
@@ -561,6 +349,7 @@ fun MusicApp(
         return ordered + importedPlaylists.filterNot { playlist -> playlistOrderIds.contains(playlist.id) }
     }
 
+    // 用全量导入结果替换远程歌单列表。
     fun replaceImportedPlaylists(importedPlaylists: List<Playlist>) {
         playlists.removeAll { true }
         val orderedImported = applyImportedPlaylistOrder(
@@ -573,6 +362,7 @@ fun MusicApp(
         persistPlaylistOrder()
     }
 
+    // 刷新远程歌单，同时保留本地自建歌单。
     fun refreshImportedPlaylists(importedPlaylists: List<Playlist>) {
         val localOnlyPlaylists = playlists.filter { it.remoteMediaId == null }
         playlists.removeAll { true }
@@ -586,6 +376,7 @@ fun MusicApp(
         persistPlaylistOrder()
     }
 
+    // 调整指定远程歌单的位置。
     fun moveImportedPlaylist(fromPlaylistId: Int, toPlaylistId: Int) {
         val importedPlaylists = playlists.filter { it.remoteMediaId != null }.toMutableList()
         val fromIndex = importedPlaylists.indexOfFirst { it.id == fromPlaylistId }
@@ -601,6 +392,7 @@ fun MusicApp(
         persistPlaylistOrder()
     }
 
+    // 根据拖拽结果整体重排远程歌单。
     fun setImportedPlaylistOrder(orderedIds: List<Int>) {
         val importedPlaylists = playlists.filter { it.remoteMediaId != null }
         if (importedPlaylists.isEmpty()) return
@@ -615,6 +407,7 @@ fun MusicApp(
         persistPlaylistOrder()
     }
 
+    // 在需要时加载远程歌单歌曲列表，并同步播放队列。
     fun ensurePlaylistSongsLoaded(
         playlistId: Int,
         forceRefresh: Boolean = false,
@@ -655,27 +448,38 @@ fun MusicApp(
         }
     }
 
+    // 持久化当前隐藏歌单列表。
     fun persistHiddenPlaylists() {
         preferences.edit()
             .putStringSet("hidden_playlist_ids", hiddenPlaylistIds.map { it.toString() }.toSet())
             .apply()
     }
 
+    // 更新主题模式并保存设置。
     fun updateThemeMode(mode: ThemeMode) {
         themeMode = mode
         preferences.edit().putString("theme_mode", mode.name).apply()
     }
 
+    // 更新播放器常亮设置。
     fun updateKeepPlayerScreenOn(enabled: Boolean) {
         keepPlayerScreenOn = enabled
         preferences.edit().putBoolean("keep_player_screen_on", enabled).apply()
     }
 
+    // 更新播放器封面样式设置。
     fun updatePlayerArtworkStyle(style: PlayerArtworkStyle) {
         playerArtworkStyle = style
         preferences.edit().putString("player_artwork_style", style.name).apply()
     }
 
+    // 将背景方案和封面样式拆开保存，避免一个设置承载两种职责。
+    fun updatePlayerBackgroundStyle(style: PlayerBackgroundStyle) {
+        playerBackgroundStyle = style
+        preferences.edit().putString("player_background_style", style.name).apply()
+    }
+
+    // 更新封面缓存上限，并给出即时提示。
     fun updateArtworkCacheLimit(limit: ArtworkCacheLimit) {
         artworkCacheLimit = limit
         cacheSettingsState = cacheSettingsState.copy(selectedLimit = limit)
@@ -685,6 +489,7 @@ fun MusicApp(
         modeHintVersion += 1
     }
 
+    // 为独占播放申请系统音频焦点。
     fun requestPlaybackAudioFocus(): Boolean {
         if (allowAudioMixing) return true
         return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -710,6 +515,7 @@ fun MusicApp(
         }
     }
 
+    // 释放当前持有的系统音频焦点。
     fun abandonPlaybackAudioFocus() {
         if (allowAudioMixing) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -720,6 +526,7 @@ fun MusicApp(
         }
     }
 
+    // 切换音频混播能力，并修正焦点状态。
     fun updateAllowAudioMixing(enabled: Boolean) {
         allowAudioMixing = enabled
         preferences.edit().putBoolean("allow_audio_mixing", enabled).apply()
@@ -736,6 +543,7 @@ fun MusicApp(
         }
     }
 
+    // 写入搜索历史并限制条数。
     fun persistSearchHistory(history: List<String>) {
         searchHistory = history.take(10)
         preferences.edit()
@@ -743,6 +551,7 @@ fun MusicApp(
             .apply()
     }
 
+    // 记录一次有效搜索词到最近历史。
     fun rememberSearchKeyword(keyword: String) {
         val normalizedKeyword = keyword.trim()
         if (normalizedKeyword.isBlank()) return
@@ -753,6 +562,7 @@ fun MusicApp(
         )
     }
 
+    // 解析当前真正生效的播放队列。
     fun currentResolvedQueue(): List<Song> {
         val explicitQueue = playbackQueue.distinctBy { it.stableKey }
         if (explicitQueue.isNotEmpty()) return explicitQueue
@@ -768,12 +578,36 @@ fun MusicApp(
         return listOfNotNull(currentSongSnapshot)
     }
 
+    fun clearVideoPlaybackState(resetFullscreen: Boolean = true) {
+        currentVideoSource = null
+        isVideoPlayerPrepared = false
+        pendingVideoInitialSync = false
+        pendingVideoCatchUp = false
+        runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
+        videoPlayer.playWhenReady = false
+        videoPlayer.stop()
+        videoPlayer.clearMediaItems()
+        if (resetFullscreen) {
+            isVideoFullscreen = false
+        }
+    }
+
+    fun exitVideoMode(resetFullscreen: Boolean = true) {
+        playerContentMode = PlayerContentMode.ARTWORK
+        clearVideoPlaybackState(resetFullscreen = resetFullscreen)
+    }
+
+    // 自动切歌必须基于“当下最新队列”重新解析，不能依赖较早组合时捕获的 activeQueue。
+    fun currentPlaybackQueueSnapshot(): List<Song> = currentResolvedQueue()
+
+    // 递增播放会话版本，触发通知和服务刷新。
     fun requestPlaybackSessionSync() {
         playbackSessionSyncVersion += 1
     }
 
+    // 统一展示顶部提示和播放消息。
     fun showMessage(message: String) {
-        playbackState = PlaybackUiState(message = message)
+        playbackState = playbackState.copy(message = message)
         modeHintText = message
         modeHintVersion += 1
     }
@@ -794,14 +628,16 @@ fun MusicApp(
     val currentPlaylistRouteId = backStackEntry?.arguments?.getInt("id")
     var searchScrollSnapshot by remember { mutableStateOf(ListScrollSnapshot()) }
     var playlistDetailScrollSnapshot by remember { mutableStateOf(ListScrollSnapshot()) }
-    fun String?.isPlayerDestination(): Boolean = this?.startsWith("player") == true
-    fun String?.isSettingsDestination(): Boolean = this?.startsWith("settings") == true
-    fun String?.isPlaylistDestination(): Boolean = this?.startsWith("playlist") == true
-    fun String?.shouldKeepUnderlyingScreenStill(): Boolean =
-        isPlayerDestination() || isSettingsDestination() || isPlaylistDestination()
     val isPlayerRoute = currentRoute.isPlayerDestination()
+
+    // 构建转场底板所需的来源页面信息。
     fun currentTransitionUnderlay(): TransitionUnderlay? = when {
         currentRoute == null -> null
+        currentRoute.isPlayerDestination() -> TransitionUnderlay(
+            route = currentRoute,
+            playerSong = activePlayerSong,
+            playerContentMode = playerContentMode
+        )
         currentRoute == RootScreen.Search.route -> TransitionUnderlay(
             route = currentRoute,
             scrollSnapshot = searchScrollSnapshot
@@ -871,6 +707,7 @@ fun MusicApp(
     val shouldDelayBottomChromeHide =
         currentRoute.isSettingsDestination() || currentRoute.isPlaylistDestination()
 
+    // 判断登录提示是否可在短暂展示后自动收起。
     fun isAutoHideLoginStatusCandidate(state: LoginUiState): Boolean {
         if (state.isBusy || state.userName.isNullOrBlank()) return false
         return state.statusText.startsWith("已登录 ") ||
@@ -908,6 +745,8 @@ fun MusicApp(
         if (streamInfo == null) {
             currentChapters = emptyList()
             chaptersLoading = false
+            audioQualityOptions = emptyList()
+            audioQualityOptionsLoading = false
             return@LaunchedEffect
         }
         chaptersLoading = true
@@ -920,6 +759,25 @@ fun MusicApp(
         }.onFailure {
             currentChapters = emptyList()
             chaptersLoading = false
+        }
+    }
+
+    LaunchedEffect(activePlayerSong?.stableKey) {
+        val streamInfo = activePlayerSong?.streamInfo
+        if (streamInfo == null) {
+            audioQualityOptions = emptyList()
+            audioQualityOptionsLoading = false
+            return@LaunchedEffect
+        }
+        audioQualityOptionsLoading = true
+        runCatching {
+            BiliIntegration.getAudioQualityOptions(streamInfo)
+        }.onSuccess { options ->
+            audioQualityOptions = options
+            audioQualityOptionsLoading = false
+        }.onFailure {
+            audioQualityOptions = emptyList()
+            audioQualityOptionsLoading = false
         }
     }
 
@@ -983,7 +841,9 @@ fun MusicApp(
         }
     }
 
+    // 从全屏播放器返回上一层，必要时退回我的页面。
     fun collapsePlayer() {
+        isVideoFullscreen = false
         val popped = navController.popBackStack()
         if (!popped) {
             navController.navigate(RootScreen.My.route) {
@@ -995,8 +855,13 @@ fun MusicApp(
         }
     }
 
+    // 返回键优先级固定为先退出视频全屏，再退出播放器页，避免手势返回直接把整页收走。
     BackHandler(enabled = isPlayerRoute) {
-        collapsePlayer()
+        if (isVideoFullscreen) {
+            isVideoFullscreen = false
+        } else {
+            collapsePlayer()
+        }
     }
 
     SideEffect {
@@ -1004,9 +869,21 @@ fun MusicApp(
             host.window.decorView.setBackgroundColor(windowBackgroundColor.toArgb())
             host.window.statusBarColor = android.graphics.Color.TRANSPARENT
             host.window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            host.requestedOrientation = if (isVideoFullscreen) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            val useLightSystemBarIcons = if (isPlayerRoute) false else !darkTheme
             WindowCompat.getInsetsController(host.window, host.window.decorView).apply {
-                isAppearanceLightStatusBars = !darkTheme
-                isAppearanceLightNavigationBars = !darkTheme
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                isAppearanceLightStatusBars = useLightSystemBarIcons
+                isAppearanceLightNavigationBars = useLightSystemBarIcons
+                if (isVideoFullscreen) {
+                    hide(android.view.WindowInsets.Type.systemBars())
+                } else {
+                    show(android.view.WindowInsets.Type.systemBars())
+                }
             }
             if (keepPlayerScreenOn && isPlayerRoute) {
                 host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1016,6 +893,7 @@ fun MusicApp(
         }
     }
 
+    // 以全屏形式打开播放器，并准备转场底板。
     fun openPlayerFullscreen(song: Song) {
         currentSongId = song.id
         currentSongSnapshot = song
@@ -1030,15 +908,20 @@ fun MusicApp(
         }
     }
 
+    // 当已在播放器页时仅切换歌曲，否则直接打开全屏播放器。
     fun navigateToPlayerSong(song: Song) {
         if (currentRoute.isPlayerDestination()) {
             currentSongId = song.id
             currentSongSnapshot = song
+            if (currentSongSnapshot?.isSameMedia(song) != true) {
+                exitVideoMode()
+            }
         } else {
             openPlayerFullscreen(song)
         }
     }
 
+    // 解析当前歌曲对应的来源远程歌单。
     fun resolveCurrentSourcePlaylist(song: Song): Playlist? {
         val sourcePlaylist = playlists.firstOrNull { it.id == currentSourcePlaylistId }
         return sourcePlaylist?.takeIf { playlist ->
@@ -1046,6 +929,7 @@ fun MusicApp(
         }
     }
 
+    // 用指定歌单内容刷新显式播放队列。
     fun syncPlaybackQueueWithPlaylist(playlistId: Int) {
         val playlist = playlists.firstOrNull { it.id == playlistId }
         if (playlist != null) {
@@ -1053,10 +937,12 @@ fun MusicApp(
         }
     }
 
+    // 用当前搜索结果刷新显式播放队列。
     fun syncPlaybackQueueWithSearchResults() {
         playbackQueue = searchState.results.distinctBy { it.stableKey }
     }
 
+    // 切换播放来源，并在来源变化时清空优先插队列表。
     fun updatePlaybackSource(sourcePlaylistId: Int) {
         val sourceChanged = currentSourcePlaylistId != sourcePlaylistId
         currentSourcePlaylistId = sourcePlaylistId
@@ -1070,18 +956,21 @@ fun MusicApp(
         }
     }
 
+    // 记录播放历史，供上一首和随机模式回退使用。
     fun rememberPlaybackHistory(song: Song) {
         val updated = (playbackHistory + song)
             .takeLast(300)
         playbackHistory = updated
     }
 
+    // 消费最近一首历史记录，避免重复回退到同一首。
     fun consumePreviousHistorySong(): Song? {
         val previous = playbackHistory.lastOrNull() ?: return null
         playbackHistory = playbackHistory.dropLast(1)
         return previous
     }
 
+    // 将一组歌曲插入到当前队列的下一首位置。
     fun enqueueSongsAsNext(songs: List<Song>, preferredPlaylistId: Int? = null) {
         val songsToInsert = songs.distinctBy { it.stableKey }
         if (songsToInsert.isEmpty()) return
@@ -1122,12 +1011,15 @@ fun MusicApp(
         }
     }
 
+    // 将单首歌曲插入到当前队列的下一首位置。
     fun enqueueAsNext(song: Song, preferredPlaylistId: Int? = null) {
         enqueueSongsAsNext(listOf(song), preferredPlaylistId)
     }
 
+    // 启动无真实音源时的本地模拟播放。
     fun startMockPlayback(song: Song) {
         playbackRequestToken += 1
+        exitVideoMode()
         if (!requestPlaybackAudioFocus()) {
             playbackState = PlaybackUiState(message = "当前无法获取音频焦点")
             return
@@ -1142,6 +1034,7 @@ fun MusicApp(
         requestPlaybackSessionSync()
     }
 
+    // 切换模拟播放状态，或在必要时重新开始模拟播放。
     fun toggleMockPlayback(song: Song) {
         if (currentSongId != song.id) {
             startMockPlayback(song)
@@ -1157,6 +1050,7 @@ fun MusicApp(
         }
     }
 
+    // 更新模拟播放的进度位置。
     fun seekMock(value: Float) {
         progress = value.coerceIn(0f, 1f)
         if (progress >= 1f) {
@@ -1165,12 +1059,167 @@ fun MusicApp(
         requestPlaybackSessionSync()
     }
 
+    fun buildVideoOnlyMediaSource(source: BiliPlayableMediaSource): MediaSource {
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent("Mozilla/5.0")
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to source.referer,
+                    "User-Agent" to "Mozilla/5.0"
+                )
+            )
+        return ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(MediaItem.fromUri(source.videoUrl))
+    }
+
+    fun canReusePreparedVideo(song: Song): Boolean {
+        return currentVideoSource != null &&
+            currentSongSnapshot?.isSameMedia(song) == true &&
+            isVideoPlayerPrepared &&
+            videoPlayer.mediaItemCount > 0
+    }
+
+    fun syncVideoPlaybackWithAudio(
+        shouldPlay: Boolean? = null,
+        forceSeek: Boolean = false
+    ) {
+        if (!isVideoPlayerPrepared || videoPlayer.mediaItemCount == 0) return
+        pendingVideoCatchUp = false
+        runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
+        val targetPositionMs = when {
+            isResolvedPlayerPrepared -> runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
+            else -> resumePositionMs
+        } ?: return
+        runCatching {
+            val currentVideoPosition = runCatching { videoPlayer.currentPosition }.getOrNull() ?: 0L
+            if (forceSeek || kotlin.math.abs(currentVideoPosition - targetPositionMs) > 420L) {
+                videoPlayer.seekTo(targetPositionMs.coerceAtLeast(0L))
+            }
+            when (shouldPlay) {
+                true -> videoPlayer.play()
+                false -> videoPlayer.pause()
+                null -> Unit
+            }
+        }
+    }
+
+    // 视频模式只切换画面来源，声音持续沿用原有音频播放器，保证听感顺滑。
+    fun enterVideoMode(song: Song) {
+        val streamInfo = song.streamInfo
+        if (streamInfo == null) {
+            showMessage("当前歌曲没有可用原视频")
+            return
+        }
+        preferredPlayerContentMode = PlayerContentMode.VIDEO
+        val initialPositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
+            .getOrElse { resumePositionMs ?: (song.durationSeconds * 1000f * progress.coerceIn(0f, 1f)).toLong() }
+        if (canReusePreparedVideo(song)) {
+            playerContentMode = PlayerContentMode.VIDEO
+            playbackState = PlaybackUiState(message = currentVideoSource?.qualityLabel)
+            // 复用同一首歌的已准备视频时不要强制 seek，避免无意义重新缓冲。
+            syncVideoPlaybackWithAudio(shouldPlay = mediaPlayer.isPlaying)
+            requestPlaybackSessionSync()
+            return
+        }
+        playerContentMode = PlayerContentMode.VIDEO
+        currentVideoSource = null
+        isVideoPlayerPrepared = false
+        playbackState = PlaybackUiState(message = "正在解析原视频…", isBuffering = true)
+        requestPlaybackSessionSync()
+        scope.launch {
+            runCatching {
+                BiliIntegration.resolvePlayableMediaSource(
+                    streamInfo,
+                    preferredQualityKey = preferredAudioQualityKey
+                )
+            }.onSuccess { source ->
+                if (currentSongSnapshot?.isSameMedia(song) != true || playerContentMode != PlayerContentMode.VIDEO) {
+                    return@onSuccess
+                }
+                val videoOnlyMediaSource = buildVideoOnlyMediaSource(source)
+                clearVideoPlaybackState(resetFullscreen = false)
+                currentVideoSource = source
+                videoPlayer.setVolume(0f)
+                videoPlayer.setMediaSource(videoOnlyMediaSource)
+                pendingVideoInitialSync = true
+                videoPlayer.prepare()
+                videoPlayer.seekTo(initialPositionMs.coerceAtLeast(0L))
+                if (mediaPlayer.isPlaying) {
+                    videoPlayer.play()
+                } else {
+                    videoPlayer.pause()
+                }
+                progress = if (song.durationSeconds > 0) {
+                    (initialPositionMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                resumePositionMs = initialPositionMs
+                playbackState = playbackState.copy(message = source.qualityLabel)
+            }.onFailure {
+                playerContentMode = PlayerContentMode.ARTWORK
+                playbackState = playbackState.copy(message = it.message ?: "原视频解析失败")
+                resumePositionMs = initialPositionMs
+                progress = if (song.durationSeconds > 0) {
+                    (initialPositionMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                requestPlaybackSessionSync()
+            }
+        }
+    }
+
+    // 回切封面模式时只收起视频画面，不重启音频，保证声音不断。
+    fun returnToArtworkMode(song: Song) {
+        val targetPositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
+            .getOrElse {
+                runCatching { videoPlayer.currentPosition }.getOrElse {
+                    resumePositionMs ?: (song.durationSeconds * 1000f * progress.coerceIn(0f, 1f)).toLong()
+                }
+            }
+            .coerceAtLeast(0L)
+        preferredPlayerContentMode = PlayerContentMode.ARTWORK
+        playerContentMode = PlayerContentMode.ARTWORK
+        isVideoFullscreen = false
+        pendingVideoCatchUp = false
+        runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
+        syncVideoPlaybackWithAudio(shouldPlay = mediaPlayer.isPlaying)
+        resumePositionMs = targetPositionMs
+        progress = if (song.durationSeconds > 0) {
+            (targetPositionMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        playbackState = PlaybackUiState(message = "已切回封面模式")
+        requestPlaybackSessionSync()
+    }
+
+    fun togglePlayerContentMode(song: Song) {
+        if (playerContentMode == PlayerContentMode.VIDEO && currentSongSnapshot?.isSameMedia(song) == true) {
+            returnToArtworkMode(song)
+        } else {
+            enterVideoMode(song)
+        }
+    }
+
+    // 解析并启动真实音源播放，必要时自动刷新失效音源。
     fun startResolvedPlayback(
         song: Song,
         initialPositionMs: Long? = null,
-        forceRefreshSource: Boolean = false
+        forceRefreshSource: Boolean = false,
+        preservePreparedVideoState: Boolean = false,
+        desiredPlayerContentMode: PlayerContentMode = PlayerContentMode.ARTWORK
     ) {
         playbackRequestToken += 1
+        playerContentMode = desiredPlayerContentMode
+        if (!preservePreparedVideoState) {
+            clearVideoPlaybackState(resetFullscreen = false)
+        } else {
+            isVideoFullscreen = false
+            syncVideoPlaybackWithAudio(shouldPlay = mediaPlayer.isPlaying)
+        }
         val requestToken = playbackRequestToken
         currentSongId = song.id
         currentSongSnapshot = song
@@ -1193,7 +1242,10 @@ fun MusicApp(
                 if (forceRefreshSource) {
                     BiliIntegration.invalidatePlayableCaches(streamInfo)
                 }
-                val source = BiliIntegration.resolvePlayableSource(streamInfo)
+                val source = BiliIntegration.resolvePlayableSource(
+                    streamInfo,
+                    preferredQualityKey = preferredAudioQualityKey
+                )
                 if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
                     return@launch
                 }
@@ -1225,15 +1277,30 @@ fun MusicApp(
                     player.start()
                     resumePositionMs = null
                     isPlaying = true
+                    if (playerContentMode == PlayerContentMode.VIDEO && currentVideoSource != null) {
+                        // 视频有时会比音频更早 ready，这里补一枪把新歌视频带起来，避免停在首帧。
+                        if (isVideoPlayerPrepared) {
+                            syncVideoPlaybackWithAudio(shouldPlay = true)
+                        } else {
+                            pendingVideoInitialSync = true
+                            runCatching { videoPlayer.play() }
+                        }
+                    }
                     playbackState = PlaybackUiState(
-                        message = source.qualityLabel?.let { "正在播放 $it 音质" }
+                        message = source.qualityLabel?.let { "正在播放 $it 音质" },
+                        currentAudioQualityLabel = source.qualityLabel
                     )
                     requestPlaybackSessionSync()
                     if (activeQueue.size > 1) {
                         val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(song) }.coerceAtLeast(0)
                         val nextCandidate = activeQueue[(currentIndex + 1) % activeQueue.size]
                         nextCandidate.streamInfo?.let { nextStream ->
-                            scope.launch { BiliIntegration.warmPlayableSource(nextStream) }
+                            scope.launch {
+                                BiliIntegration.warmPlayableSource(
+                                    nextStream,
+                                    preferredQualityKey = preferredAudioQualityKey
+                                )
+                            }
                         }
                     }
                 }
@@ -1283,12 +1350,22 @@ fun MusicApp(
         }
     }
 
+    // 切换当前播放歌曲，并预热邻近候选音源。
     fun playSong(
         song: Song,
         sourcePlaylistId: Int? = null,
         addCurrentToHistory: Boolean = true,
         forceRestart: Boolean = false
     ) {
+        val shouldKeepVideoMode = preferredPlayerContentMode == PlayerContentMode.VIDEO && song.streamInfo != null
+        if (currentSongSnapshot?.isSameMedia(song) != true) {
+            clearVideoPlaybackState()
+            playerContentMode = if (shouldKeepVideoMode) {
+                PlayerContentMode.VIDEO
+            } else {
+                PlayerContentMode.ARTWORK
+            }
+        }
         currentSongSnapshot?.takeIf {
             addCurrentToHistory &&
                 !it.isSameMedia(song)
@@ -1331,15 +1408,40 @@ fun MusicApp(
             if (preloadCandidates.isNotEmpty()) {
                 scope.launch {
                     preloadCandidates.forEach { candidate ->
-                        BiliIntegration.warmPlayableSource(candidate.streamInfo)
+                        BiliIntegration.warmPlayableSource(
+                            candidate.streamInfo,
+                            preferredQualityKey = preferredAudioQualityKey
+                        )
+                        if (preferredPlayerContentMode == PlayerContentMode.VIDEO) {
+                            BiliIntegration.warmPlayableMediaSource(
+                                candidate.streamInfo,
+                                preferredQualityKey = preferredAudioQualityKey
+                            )
+                        }
                     }
                 }
             }
         }
         requestPlaybackSessionSync()
-        if (song.streamInfo != null) startResolvedPlayback(song, initialPositionMs = resumePositionMs) else startMockPlayback(song)
+        if (song.streamInfo != null) {
+            startResolvedPlayback(
+                song,
+                initialPositionMs = resumePositionMs,
+                desiredPlayerContentMode = if (shouldKeepVideoMode) {
+                    PlayerContentMode.VIDEO
+                } else {
+                    PlayerContentMode.ARTWORK
+                }
+            )
+            if (shouldKeepVideoMode) {
+                enterVideoMode(song)
+            }
+        } else {
+            startMockPlayback(song)
+        }
     }
 
+    // 播放指定歌曲，并在需要时直接展开全屏播放器。
     fun playSongAndOpenPlayer(
         song: Song,
         sourcePlaylistId: Int? = null,
@@ -1357,6 +1459,7 @@ fun MusicApp(
         openPlayerFullscreen(song)
     }
 
+    // 切换当前歌曲的播放或暂停状态。
     fun togglePlayback(song: Song) {
         if (song.streamInfo != null) {
             if (currentSongId != song.id) {
@@ -1370,6 +1473,9 @@ fun MusicApp(
                 isPlaying = false
                 shouldResumeAfterFocusLoss = false
                 abandonPlaybackAudioFocus()
+                if (currentVideoSource != null && isVideoPlayerPrepared) {
+                    syncVideoPlaybackWithAudio(shouldPlay = false)
+                }
                 requestPlaybackSessionSync()
             } else if (isResolvedPlayerPrepared) {
                 if (!requestPlaybackAudioFocus()) {
@@ -1379,6 +1485,9 @@ fun MusicApp(
                 runCatching {
                     mediaPlayer.start()
                     isPlaying = true
+                    if (currentVideoSource != null && isVideoPlayerPrepared) {
+                        syncVideoPlaybackWithAudio(shouldPlay = true)
+                    }
                     requestPlaybackSessionSync()
                 }.onFailure {
                     isResolvedPlayerPrepared = false
@@ -1392,6 +1501,7 @@ fun MusicApp(
         }
     }
 
+    // 更新当前歌曲的播放进度。
     fun seekSong(song: Song, value: Float) {
         if (song.streamInfo != null) {
             runCatching {
@@ -1399,6 +1509,9 @@ fun MusicApp(
                 if (duration > 0) {
                     val target = (duration * value.coerceIn(0f, 1f)).toInt()
                     mediaPlayer.seekTo(target)
+                    if (currentVideoSource != null && isVideoPlayerPrepared) {
+                        syncVideoPlaybackWithAudio(forceSeek = true)
+                    }
                     progress = value.coerceIn(0f, 1f)
                     resumePositionMs = target.toLong()
                     requestPlaybackSessionSync()
@@ -1409,6 +1522,7 @@ fun MusicApp(
         }
     }
 
+    // 跳转到指定章节起点，并在必要时恢复真实播放。
     fun jumpToChapter(song: Song, chapter: BiliChapter) {
         val targetMs = chapter.startMillis.coerceAtLeast(0L)
         if (song.streamInfo == null) return
@@ -1421,6 +1535,9 @@ fun MusicApp(
         if (isResolvedPlayerPrepared) {
             runCatching {
                 mediaPlayer.seekTo(targetMs.toInt())
+                if (currentVideoSource != null && isVideoPlayerPrepared) {
+                    syncVideoPlaybackWithAudio(forceSeek = true)
+                }
                 progress = if (song.durationSeconds > 0) {
                     (targetMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
                 } else {
@@ -1445,6 +1562,44 @@ fun MusicApp(
         }
     }
 
+    fun seekToPosition(song: Song, positionMs: Long) {
+        val durationMs = (song.durationSeconds * 1000L).coerceAtLeast(0L)
+        if (durationMs <= 0L) return
+        val clampedPositionMs = positionMs.coerceIn(0L, durationMs)
+        val progressValue = (clampedPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        if (song.streamInfo != null) {
+            if (currentSongSnapshot?.isSameMedia(song) != true) {
+                currentSongId = song.id
+                currentSongSnapshot = song
+                startResolvedPlayback(song, initialPositionMs = clampedPositionMs)
+                return
+            }
+            if (isResolvedPlayerPrepared) {
+                runCatching {
+                    mediaPlayer.seekTo(clampedPositionMs.toInt())
+                    if (currentVideoSource != null && isVideoPlayerPrepared) {
+                        syncVideoPlaybackWithAudio(forceSeek = true)
+                    }
+                    progress = progressValue
+                    resumePositionMs = clampedPositionMs
+                    requestPlaybackSessionSync()
+                }.onFailure {
+                    startResolvedPlayback(song, initialPositionMs = clampedPositionMs, forceRefreshSource = true)
+                }
+            } else {
+                startResolvedPlayback(song, initialPositionMs = clampedPositionMs)
+            }
+        } else {
+            progress = progressValue
+            resumePositionMs = clampedPositionMs
+            if (progress >= 1f) {
+                isPlaying = false
+            }
+            requestPlaybackSessionSync()
+        }
+    }
+
+    // 根据播放模式计算下一首要播放的歌曲。
     fun nextSong(from: Song): Song {
         queuedPrioritySongs.firstOrNull()
             ?.takeUnless { it.isSameMedia(from) }
@@ -1452,33 +1607,38 @@ fun MusicApp(
         if (queuedPrioritySongs.firstOrNull()?.isSameMedia(from) == true) {
             queuedPrioritySongs = queuedPrioritySongs.drop(1)
         }
-        if (activeQueue.isEmpty()) {
+        val queueSnapshot = currentPlaybackQueueSnapshot()
+        if (queueSnapshot.isEmpty()) {
             return from
         }
         return when (playbackMode) {
             PlaybackMode.SINGLE_LOOP -> from
             PlaybackMode.SHUFFLE -> {
-                if (activeQueue.size <= 1) {
+                if (queueSnapshot.size <= 1) {
                     from
                 } else {
-                    val candidates = activeQueue.filterNot { it.isSameMedia(from) }
+                    val candidates = queueSnapshot.filterNot { it.isSameMedia(from) }
                     candidates.randomOrNull() ?: from
                 }
             }
             PlaybackMode.SEQUENCE -> {
-                activeQueue[(activeQueue.indexOfFirst { it.isSameMedia(from) }.coerceAtLeast(0) + 1) % activeQueue.size]
+                queueSnapshot[
+                    (queueSnapshot.indexOfFirst { it.isSameMedia(from) }.coerceAtLeast(0) + 1) % queueSnapshot.size
+                ]
             }
         }
     }
 
+    // 根据播放模式计算上一首要播放的歌曲。
     fun previousSong(from: Song): Song {
-        if (activeQueue.isEmpty()) return from
+        val queueSnapshot = currentPlaybackQueueSnapshot()
+        if (queueSnapshot.isEmpty()) return from
         if (playbackMode == PlaybackMode.SINGLE_LOOP) return from
         if (playbackMode == PlaybackMode.SHUFFLE) {
             return playbackHistory.lastOrNull() ?: from
         }
-        val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(from) }.coerceAtLeast(0)
-        return activeQueue[(currentIndex - 1).floorMod(activeQueue.size)]
+        val currentIndex = queueSnapshot.indexOfFirst { it.isSameMedia(from) }.coerceAtLeast(0)
+        return queueSnapshot[(currentIndex - 1).floorMod(queueSnapshot.size)]
     }
 
     handlePlaybackCompletion = {
@@ -1509,6 +1669,7 @@ fun MusicApp(
     val latestNextSong by rememberUpdatedState({ song: Song -> nextSong(song) })
     val latestPreviousSong by rememberUpdatedState({ song: Song -> previousSong(song) })
 
+    // 在三种播放模式之间循环切换。
     fun cyclePlaybackMode() {
         playbackMode = when (playbackMode) {
             PlaybackMode.SEQUENCE -> PlaybackMode.SHUFFLE
@@ -1532,6 +1693,7 @@ fun MusicApp(
         }
     }
 
+    // 打开收藏夹选择器，前提是当前存在可操作的远程歌单。
     fun openFavoritePicker(song: Song) {
         val targetPlaylists = playlists.filter {
             it.remoteMediaId != null && !hiddenPlaylistIds.contains(it.id)
@@ -1543,12 +1705,14 @@ fun MusicApp(
         }
     }
 
+    // 判断歌曲是否已存在于任一远程收藏夹。
     fun isSongCollected(song: Song): Boolean {
         return playlists.any { playlist ->
             playlist.remoteMediaId != null && playlist.songs.any { it.isSameMedia(song) }
         }
     }
 
+    // 打开歌曲原始 B 站页面。
     fun openSongSource(song: Song) {
         val sourceUrl = song.sourceUrl ?: song.streamInfo?.bvid?.let { "https://www.bilibili.com/video/$it" }
         if (sourceUrl.isNullOrBlank()) {
@@ -1566,6 +1730,7 @@ fun MusicApp(
         }
     }
 
+    // 根据当前播放模式选出歌单的首播歌曲。
     fun selectPlaylistStartSong(playlistSongs: List<Song>): Song? {
         val distinctSongs = playlistSongs.distinctBy { it.stableKey }
         return when (playbackMode) {
@@ -1575,7 +1740,7 @@ fun MusicApp(
         }
     }
 
-
+    // 启动网页登录流程并展示内嵌网页登录页。
     fun startWebLogin() {
         loginState = loginState.copy(
             qrPayload = null,
@@ -1584,55 +1749,37 @@ fun MusicApp(
         )
     }
 
+    // 从网页登录 Cookie 同步登录态和远程歌单。
     fun syncSessionFromWebCookies() {
         scope.launch {
-            val cookieHeader = CookieManager.getInstance().getCookie("https://bilibili.com")
-                ?: CookieManager.getInstance().getCookie("https://www.bilibili.com")
-                ?: CookieManager.getInstance().getCookie("https://passport.bilibili.com")
-            val session = BiliIntegration.sessionFromCookieHeader(cookieHeader)
-            if (session == null) {
-                loginState = loginState.copy(statusText = "暂未检测到网页登录完成，请登录后再试")
-                return@launch
-            }
-            runCatching {
-                loginState = loginState.copy(
-                    isBusy = true,
-                    statusText = "网页登录成功，正在读取收藏夹列表…"
-                )
-                BiliIntegration.restoreSession(session)
-                val user = BiliIntegration.getCurrentUserProfile()
-                val importedPlaylists = BiliIntegration.importFavoritePlaylists(user.mid)
-                replaceImportedPlaylists(importedPlaylists)
-                preferences.edit()
-                    .putString("sess_data", session.sessData)
-                    .putString("bili_jct", session.biliJct)
-                    .putString("dede_user_id", session.dedeUserId)
-                    .putString("dede_user_id_ckmd5", session.dedeUserIdCkMd5)
-                    .apply()
-                loginState = loginState.copy(
-                    userName = user.name,
-                    avatarUrl = user.avatarUrl,
-                    isBusy = false,
-                    webLoginUrl = null,
-                    statusText = if (importedPlaylists.isEmpty()) {
-                        "已登录 ${user.name}，但暂未同步到可用收藏夹"
-                    } else {
-                        "已登录 ${user.name}，已读取 ${importedPlaylists.size} 个 B 站收藏夹，歌曲将在打开时加载"
-                    }
-                )
-            }.onFailure { error ->
-                loginState = loginState.copy(
-                    isBusy = false,
-                    statusText = error.message ?: "网页登录同步失败"
-                )
-            }
+            loginState = loginState.copy(
+                isBusy = true,
+                statusText = "网页登录成功，正在读取收藏夹列表…"
+            )
+            com.codex.musicprototype.syncSessionFromWebCookies()
+                .onSuccess { result ->
+                    replaceImportedPlaylists(result.importedPlaylists)
+                    persistBiliSession(preferences, result.session)
+                    loginState = result.loginState.copy(
+                        isBusy = false,
+                        webLoginUrl = null
+                    )
+                }
+                .onFailure { error ->
+                    loginState = loginState.copy(
+                        isBusy = false,
+                        statusText = error.message ?: "网页登录同步失败"
+                    )
+                }
         }
     }
 
+    // 关闭内嵌网页登录页。
     fun closeWebLogin() {
         loginState = loginState.copy(webLoginUrl = null)
     }
 
+    // 发起一次新的 B 站搜索，并重置搜索分页状态。
     fun searchSongs(keyword: String) {
         val normalizedKeyword = keyword.trim()
         if (normalizedKeyword.isBlank()) {
@@ -1660,9 +1807,7 @@ fun MusicApp(
                 results = emptyList(),
                 message = "正在搜索 B 站内容…"
             )
-            runCatching {
-                BiliIntegration.searchSongs(normalizedKeyword, page = 1)
-            }.onSuccess { pageResult ->
+            com.codex.musicprototype.searchSongs(normalizedKeyword).onSuccess { pageResult ->
                 searchState = searchState.copy(
                     isLoading = false,
                     results = pageResult.songs,
@@ -1684,15 +1829,14 @@ fun MusicApp(
         }
     }
 
+    // 加载当前搜索词的下一页结果。
     fun loadMoreSearchSongs() {
         val keyword = searchState.lastSearchedKeyword.trim()
         if (keyword.isBlank() || searchState.isLoading || searchState.isLoadingMore || !searchState.hasMore) return
         val nextPage = (searchState.currentPage + 1).coerceAtLeast(2)
         scope.launch {
             searchState = searchState.copy(isLoadingMore = true)
-            runCatching {
-                BiliIntegration.searchSongs(keyword, page = nextPage)
-            }.onSuccess { pageResult ->
+            com.codex.musicprototype.loadMoreSearchSongs(keyword, nextPage).onSuccess { pageResult ->
                 val previousSize = searchState.results.size
                 val mergedResults = (searchState.results + pageResult.songs).distinctBy { it.stableKey }
                 val appendedCount = (mergedResults.size - previousSize).coerceAtLeast(0)
@@ -1714,6 +1858,7 @@ fun MusicApp(
         }
     }
 
+    // 清空当前登录态、播放会话和远程歌单缓存。
     fun logout() {
         preferences.edit()
             .remove("sess_data")
@@ -1744,31 +1889,14 @@ fun MusicApp(
         showMessage("已退出登录")
     }
 
+    // 主动同步最新的远程收藏夹列表。
     fun syncFavoritePlaylists() {
-        val userName = loginState.userName
-        if (userName.isNullOrBlank()) {
-            showMessage("请先登录后再同步收藏夹")
-            return
-        }
         scope.launch {
             loginState = loginState.copy(isBusy = true, statusText = "正在同步最新收藏夹…")
-            runCatching {
-                val user = BiliIntegration.getCurrentUserProfile()
-                val importedPlaylists = BiliIntegration.importFavoritePlaylists(user.mid)
-                user to importedPlaylists
-            }.onSuccess { (user, importedPlaylists) ->
-                refreshImportedPlaylists(importedPlaylists)
+            com.codex.musicprototype.syncFavoritePlaylists(loginState.userName).onSuccess { result ->
+                refreshImportedPlaylists(result.importedPlaylists)
                 persistHiddenPlaylists()
-                loginState = loginState.copy(
-                    userName = user.name,
-                    avatarUrl = user.avatarUrl,
-                    isBusy = false,
-                    statusText = if (importedPlaylists.isEmpty()) {
-                        "已同步最新收藏夹，但当前没有可用收藏夹"
-                    } else {
-                        "已同步最新收藏夹，共 ${importedPlaylists.size} 个，歌曲将在打开时加载"
-                    }
-                )
+                loginState = result.loginState.copy(isBusy = false)
                 showMessage("收藏夹已同步到最新")
             }.onFailure { error ->
                 loginState = loginState.copy(
@@ -1780,10 +1908,506 @@ fun MusicApp(
         }
     }
 
-    LaunchedEffect(mediaPlayer, currentSongId, isPlaying, isPlayerRoute) {
+    // 发起扫码登录，并轮询二维码状态直到完成或失效。
+    fun startQrLogin() {
+        scope.launch {
+            loginState = loginState.copy(
+                isBusy = true,
+                qrPayload = null,
+                statusText = "正在生成 B 站登录二维码…"
+            )
+            runCatching {
+                val payload = BiliIntegration.generateQrLogin()
+                loginState = loginState.copy(
+                    qrPayload = payload,
+                    isBusy = false,
+                    statusText = "请用 B 站 App 扫码，并在手机上确认登录"
+                )
+                while (true) {
+                    delay(1800)
+                    val poll = BiliIntegration.pollQrLogin(payload.qrKey)
+                    loginState = loginState.copy(statusText = poll.message)
+                    when (poll.status) {
+                        BiliQrPollStatus.WaitingScan,
+                        BiliQrPollStatus.WaitingConfirm -> Unit
+
+                        BiliQrPollStatus.Expired -> {
+                            loginState = loginState.copy(
+                                isBusy = false,
+                                qrPayload = null,
+                                statusText = poll.message
+                            )
+                            return@launch
+                        }
+
+                        BiliQrPollStatus.Success -> {
+                            loginState = loginState.copy(
+                                isBusy = true,
+                                statusText = "扫码成功，正在读取账号信息…"
+                            )
+                            val user = BiliIntegration.finalizeLogin(poll.confirmUrl)
+                            loginState = loginState.copy(
+                                isBusy = true,
+                                statusText = "扫码成功，正在读取收藏夹列表…"
+                            )
+                            val importedPlaylists = BiliIntegration.importFavoritePlaylists(user.mid)
+                            replaceImportedPlaylists(importedPlaylists)
+                            BiliIntegration.exportSession()?.let { session ->
+                                persistBiliSession(preferences, session)
+                            }
+                            loginState = loginState.copy(
+                                userName = user.name,
+                                avatarUrl = user.avatarUrl,
+                                qrPayload = null,
+                                isBusy = false,
+                                statusText = if (importedPlaylists.isEmpty()) {
+                                    "已登录 ${user.name}，但暂未同步到可用收藏夹"
+                                } else {
+                                    "已登录 ${user.name}，已读取 ${importedPlaylists.size} 个 B 站收藏夹，歌曲将在打开时加载"
+                                }
+                            )
+                            return@launch
+                        }
+                    }
+                }
+            }.onFailure { error ->
+                loginState = loginState.copy(
+                    isBusy = false,
+                    qrPayload = null,
+                    statusText = error.message ?: "登录失败，请稍后再试"
+                )
+            }
+        }
+    }
+
+    // 打开设置页并记录转场底板。
+    fun openSettingsScreen() {
+        transitionUnderlay = currentTransitionUnderlay()
+        navController.navigate(RootScreen.Settings.route) {
+            launchSingleTop = true
+        }
+    }
+
+    // 打开指定设置子页。
+    fun openSettingsSubPage(route: String) {
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    // 隐藏一个远程歌单并立即持久化。
+    fun hidePlaylist(playlistId: Int) {
+        if (hiddenPlaylistIds.contains(playlistId)) return
+        hiddenPlaylistIds.add(playlistId)
+        persistHiddenPlaylists()
+        showMessage("已隐藏收藏夹")
+    }
+
+    // 切换单个歌单的隐藏状态。
+    fun togglePlaylistVisibility(playlistId: Int) {
+        if (hiddenPlaylistIds.contains(playlistId)) {
+            hiddenPlaylistIds.remove(playlistId)
+        } else {
+            hiddenPlaylistIds.add(playlistId)
+        }
+        persistHiddenPlaylists()
+    }
+
+    // 恢复全部被隐藏的歌单。
+    fun restoreAllPlaylists() {
+        hiddenPlaylistIds.clear()
+        persistHiddenPlaylists()
+    }
+
+    // 播放指定歌单的整张列表，必要时先加载歌单详情。
+    fun playAllFromPlaylist(playlist: Playlist) {
+        val latestPlaylist = playlists.firstOrNull { it.id == playlist.id } ?: playlist
+        val startPlaylistPlayback: (Playlist) -> Unit = { playablePlaylist ->
+            updatePlaybackSource(playablePlaylist.id)
+            queuedPrioritySongs = emptyList()
+            playbackHistory = emptyList()
+            selectPlaylistStartSong(playablePlaylist.songs)?.let { startSong ->
+                playSongAndOpenPlayer(
+                    song = startSong,
+                    sourcePlaylistId = playablePlaylist.id,
+                    addCurrentToHistory = false,
+                    forceRestart = true
+                )
+            }
+        }
+        if (latestPlaylist.songs.isNotEmpty()) {
+            startPlaylistPlayback(latestPlaylist)
+        } else {
+            ensurePlaylistSongsLoaded(playlist.id, onSuccess = startPlaylistPlayback)
+        }
+    }
+
+    // 为批量复制或移动准备目标歌单选择弹层。
+    fun requestBatchPlaylistAction(
+        playlist: Playlist,
+        songs: List<Song>,
+        action: BatchPlaylistAction
+    ) {
+        val hasTarget = playlists.any {
+            it.remoteMediaId != null &&
+                !hiddenPlaylistIds.contains(it.id) &&
+                it.id != playlist.id
+        }
+        if (!hasTarget) {
+            showMessage("当前没有可用的目标歌单")
+            return
+        }
+        batchPlaylistActionState = BatchPlaylistActionState(
+            sourcePlaylistId = playlist.id,
+            songs = songs,
+            action = action
+        )
+    }
+
+    // 从歌单中批量移除歌曲，并同步当前队列。
+    fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>) {
+        scope.launch {
+            val remotePlaylist = playlists.firstOrNull {
+                it.id == playlist.id && it.remoteMediaId != null
+            } ?: return@launch
+            var updatedPlaylist = remotePlaylist
+            songs.forEach { song ->
+                runCatching {
+                    BiliIntegration.removeSongFromFavoriteFolder(updatedPlaylist, song)
+                }.onSuccess { refreshed ->
+                    updatedPlaylist = refreshed
+                }.onFailure { error ->
+                    playbackState = PlaybackUiState(message = error.message ?: "批量取消收藏失败")
+                    return@launch
+                }
+            }
+            replacePlaylist(updatedPlaylist)
+            if (currentSourcePlaylistId == updatedPlaylist.id) {
+                syncPlaybackQueueWithPlaylist(updatedPlaylist.id)
+            }
+            showMessage("已取消收藏 ${songs.size} 首歌曲")
+        }
+    }
+
+    // 切换歌曲在指定收藏夹中的收藏状态。
+    fun toggleFavoritePlaylist(
+        picker: FavoritePickerState,
+        playlist: Playlist,
+        isCollected: Boolean
+    ) {
+        favoritePickerState = null
+        scope.launch {
+            runCatching {
+                if (isCollected) {
+                    BiliIntegration.removeSongFromFavoriteFolder(playlist, picker.song)
+                } else {
+                    BiliIntegration.addSongToFavoriteFolder(playlist, picker.song)
+                }
+            }.onSuccess { updatedPlaylist ->
+                replacePlaylist(updatedPlaylist)
+                showMessage(
+                    if (isCollected) {
+                        "已从 ${playlist.name} 移除"
+                    } else {
+                        "已收藏到 ${playlist.name}"
+                    }
+                )
+            }.onFailure { error ->
+                playbackState = PlaybackUiState(message = error.message ?: "操作失败")
+            }
+        }
+    }
+
+    // 执行批量复制或移动到目标歌单的动作。
+    fun executeBatchPlaylistAction(actionState: BatchPlaylistActionState, targetPlaylist: Playlist) {
+        batchPlaylistActionState = null
+        scope.launch {
+            val sourcePlaylist = playlists.firstOrNull {
+                it.id == actionState.sourcePlaylistId && it.remoteMediaId != null
+            } ?: return@launch
+            var updatedTargetPlaylist = targetPlaylist
+            actionState.songs.forEach { song ->
+                runCatching {
+                    BiliIntegration.addSongToFavoriteFolder(updatedTargetPlaylist, song)
+                }.onSuccess { refreshedTarget ->
+                    updatedTargetPlaylist = refreshedTarget
+                }.onFailure { error ->
+                    playbackState = PlaybackUiState(message = error.message ?: "批量操作失败")
+                    return@launch
+                }
+            }
+            replacePlaylist(updatedTargetPlaylist)
+            var updatedSourcePlaylist = sourcePlaylist
+            if (actionState.action == BatchPlaylistAction.MOVE) {
+                actionState.songs.forEach { song ->
+                    runCatching {
+                        BiliIntegration.removeSongFromFavoriteFolder(updatedSourcePlaylist, song)
+                    }.onSuccess { refreshedSource ->
+                        updatedSourcePlaylist = refreshedSource
+                    }.onFailure { error ->
+                        playbackState = PlaybackUiState(message = error.message ?: "批量移动失败")
+                        return@launch
+                    }
+                }
+                replacePlaylist(updatedSourcePlaylist)
+                if (currentSourcePlaylistId == updatedSourcePlaylist.id) {
+                    syncPlaybackQueueWithPlaylist(updatedSourcePlaylist.id)
+                }
+            }
+            if (currentSourcePlaylistId == updatedTargetPlaylist.id) {
+                syncPlaybackQueueWithPlaylist(updatedTargetPlaylist.id)
+            }
+            showMessage(
+                if (actionState.action == BatchPlaylistAction.COPY) {
+                    "已复制 ${actionState.songs.size} 首到 ${targetPlaylist.name}"
+                } else {
+                    "已移动 ${actionState.songs.size} 首到 ${targetPlaylist.name}"
+                }
+            )
+        }
+    }
+
+    // 清理封面缓存并刷新缓存占用信息。
+    fun clearArtworkCache() {
+        clearCacheConfirmVisible = false
+        scope.launch {
+            cacheSettingsState = cacheSettingsState.copy(isClearing = true)
+            ArtworkImageLoaderProvider.clearAll(context)
+            cacheSettingsState = cacheSettingsState.copy(
+                isClearing = false,
+                currentUsageBytes = ArtworkImageLoaderProvider.cacheUsageBytes(context)
+            )
+            showMessage("缓存已清理")
+        }
+    }
+
+    // 在播放器页切换收藏状态，优先从来源歌单移除。
+    fun togglePlayerFavorite(song: Song) {
+        val sourcePlaylist = resolveCurrentSourcePlaylist(song)
+        if (sourcePlaylist != null && isSongCollected(song)) {
+            scope.launch {
+                runCatching {
+                    BiliIntegration.removeSongFromFavoriteFolder(sourcePlaylist, song)
+                }.onSuccess { updatedPlaylist ->
+                    replacePlaylist(updatedPlaylist)
+                    if (currentSourcePlaylistId == updatedPlaylist.id) {
+                        syncPlaybackQueueWithPlaylist(updatedPlaylist.id)
+                    }
+                    showMessage("已从 ${sourcePlaylist.name} 移除")
+                }.onFailure { error ->
+                    playbackState = PlaybackUiState(message = error.message ?: "操作失败")
+                }
+            }
+        } else {
+            openFavoritePicker(song)
+        }
+    }
+
+    // 播放上一首，并处理随机模式下的历史回退。
+    fun playPreviousSong(song: Song) {
+        val previous = if (playbackMode == PlaybackMode.SHUFFLE) {
+            consumePreviousHistorySong() ?: previousSong(song)
+        } else {
+            previousSong(song)
+        }
+        playSong(previous, addCurrentToHistory = false)
+    }
+
+    // 播放下一首歌曲。
+    fun playNextSong(song: Song) {
+        val next = nextSong(song)
+        playSong(next)
+    }
+
+    fun openAudioQualitySheet(song: Song) {
+        val streamInfo = song.streamInfo
+        if (streamInfo == null) {
+            showMessage("当前歌曲没有可切换的音质")
+            return
+        }
+        audioQualitySheetForSongKey = song.stableKey
+        if (audioQualityOptions.isNotEmpty()) return
+        audioQualityOptionsLoading = true
+        scope.launch {
+            runCatching {
+                BiliIntegration.getAudioQualityOptions(streamInfo)
+            }.onSuccess { options ->
+                audioQualityOptions = options
+                audioQualityOptionsLoading = false
+            }.onFailure {
+                audioQualityOptions = emptyList()
+                audioQualityOptionsLoading = false
+                showMessage("读取音质选项失败")
+            }
+        }
+    }
+
+    fun dismissAudioQualitySheet() {
+        audioQualitySheetForSongKey = null
+    }
+
+    fun applyAudioQualityOption(song: Song, option: BiliAudioQualityOption) {
+        preferredAudioQualityKey = option.key
+        preferences.edit().putString("preferred_audio_quality_key", option.key).apply()
+        dismissAudioQualitySheet()
+        val resumeFromMs = runCatching { mediaPlayer.currentPosition.toLong() }
+            .getOrElse { resumePositionMs ?: (song.durationSeconds * 1000f * progress.coerceIn(0f, 1f)).toLong() }
+            .coerceAtLeast(0L)
+        showMessage("已切换到${option.label}")
+        if (song.streamInfo != null && currentSongSnapshot?.isSameMedia(song) == true) {
+            startResolvedPlayback(
+                song = song,
+                initialPositionMs = resumeFromMs,
+                forceRefreshSource = true,
+                desiredPlayerContentMode = playerContentMode
+            )
+            if (preferredPlayerContentMode == PlayerContentMode.VIDEO) {
+                enterVideoMode(song)
+            }
+        }
+    }
+
+    DisposableEffect(videoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackStateValue: Int) {
+                if (playerContentMode != PlayerContentMode.VIDEO) return
+                when (playbackStateValue) {
+                    Player.STATE_BUFFERING -> {
+                        if (!isVideoPlayerPrepared) {
+                            playbackState = PlaybackUiState(message = "原视频正在准备…", isBuffering = true)
+                        }
+                    }
+
+                    Player.STATE_READY -> {
+                        isVideoPlayerPrepared = true
+                        isPlaying = mediaPlayer.isPlaying
+                        if (!videoPlayer.isLoading) {
+                            playbackState = PlaybackUiState()
+                        }
+                        if (pendingVideoInitialSync) {
+                            pendingVideoInitialSync = false
+                            pendingVideoCatchUp = mediaPlayer.isPlaying
+                            if (!mediaPlayer.isPlaying) {
+                                syncVideoPlaybackWithAudio(shouldPlay = false)
+                            } else {
+                                // 视频首次 ready 时先启动播放，再让后续追帧逻辑逐步赶上音频。
+                                runCatching { videoPlayer.play() }
+                            }
+                        }
+                        requestPlaybackSessionSync()
+                    }
+
+                    Player.STATE_ENDED -> {
+                        if (!mediaPlayer.isPlaying) {
+                            handlePlaybackCompletion?.invoke()
+                        }
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                if (playerContentMode != PlayerContentMode.VIDEO) return
+                if (!isResolvedPlayerPrepared) {
+                    isPlaying = isPlayingNow
+                    if (isPlayingNow) {
+                        playbackState = PlaybackUiState()
+                    }
+                    requestPlaybackSessionSync()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (playerContentMode != PlayerContentMode.VIDEO) return
+                val song = currentSongSnapshot
+                val fallbackPositionMs = runCatching { videoPlayer.currentPosition }
+                    .getOrElse { resumePositionMs ?: 0L }
+                exitVideoMode()
+                playbackState = PlaybackUiState(message = error.message ?: "原视频播放失败")
+                if (song?.streamInfo != null) {
+                    startResolvedPlayback(song, initialPositionMs = fallbackPositionMs)
+                }
+            }
+        }
+        videoPlayer.addListener(listener)
+        onDispose { videoPlayer.removeListener(listener) }
+    }
+
+    LaunchedEffect(pendingVideoCatchUp, currentSongId, playerContentMode) {
+        if (!pendingVideoCatchUp || playerContentMode != PlayerContentMode.VIDEO) return@LaunchedEffect
+        // 首次同步阶段让视频根据偏差双向微调速度，贴近音频后再回到正常倍率。
+        while (
+            pendingVideoCatchUp &&
+            playerContentMode == PlayerContentMode.VIDEO &&
+            isResolvedPlayerPrepared &&
+            isVideoPlayerPrepared &&
+            videoPlayer.mediaItemCount > 0 &&
+            mediaPlayer.isPlaying
+        ) {
+            if (!videoPlayer.isPlaying) {
+                runCatching { videoPlayer.play() }
+            }
+            val audioPositionMs = runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull() ?: break
+            val videoPositionMs = runCatching { videoPlayer.currentPosition }.getOrNull() ?: break
+            val driftMs = audioPositionMs - videoPositionMs
+            val absoluteDriftMs = kotlin.math.abs(driftMs)
+            when {
+                absoluteDriftMs <= 220L -> {
+                    pendingVideoCatchUp = false
+                    runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
+                }
+
+                driftMs < 0L && absoluteDriftMs > 12_000L -> {
+                    runCatching {
+                        videoPlayer.seekTo((audioPositionMs + 3_200L).coerceAtLeast(0L))
+                        videoPlayer.setPlaybackParameters(PlaybackParameters(0.5f))
+                    }
+                }
+
+                driftMs > 12_000L -> {
+                    runCatching {
+                        videoPlayer.seekTo((audioPositionMs - 3_200L).coerceAtLeast(0L))
+                        videoPlayer.setPlaybackParameters(PlaybackParameters(1.85f))
+                    }
+                }
+
+                driftMs < 0L -> {
+                    val slowDownSpeed = when {
+                        absoluteDriftMs > 8_000L -> 0.58f
+                        absoluteDriftMs > 5_000L -> 0.68f
+                        absoluteDriftMs > 2_500L -> 0.78f
+                        absoluteDriftMs > 1_200L -> 0.88f
+                        absoluteDriftMs > 600L -> 0.94f
+                        else -> 0.975f
+                    }
+                    runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(slowDownSpeed)) }
+                }
+
+                else -> {
+                    val catchUpSpeed = when {
+                        driftMs > 8_000L -> 1.7f
+                        driftMs > 5_000L -> 1.5f
+                        driftMs > 2_500L -> 1.32f
+                        driftMs > 1_200L -> 1.18f
+                        driftMs > 600L -> 1.1f
+                        else -> 1.04f
+                    }
+                    runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(catchUpSpeed)) }
+                }
+            }
+            delay(180)
+        }
+        runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
+    }
+
+    LaunchedEffect(mediaPlayer, videoPlayer, currentSongId, isPlaying, isPlayerRoute, playerContentMode) {
         while (true) {
             delay(if (isPlayerRoute) 350 else 900)
-            if (mediaPlayer.isPlaying) {
+            if (playerContentMode == PlayerContentMode.VIDEO && isResolvedPlayerPrepared) {
+                val duration = mediaPlayer.duration.takeIf { it > 0 } ?: continue
+                progress = (mediaPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                isPlaying = mediaPlayer.isPlaying
+                if (playbackState.isBuffering && isVideoPlayerPrepared) playbackState = PlaybackUiState()
+            } else if (mediaPlayer.isPlaying) {
                 val duration = mediaPlayer.duration.takeIf { it > 0 } ?: continue
                 progress = (mediaPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
                 isPlaying = true
@@ -1833,30 +2457,12 @@ fun MusicApp(
     }
 
     LaunchedEffect(Unit) {
-        val savedSessData = preferences.getString("sess_data", null)
-        if (!savedSessData.isNullOrBlank()) {
-            runCatching {
-                BiliIntegration.restoreSession(
-                    BiliSession(
-                        sessData = savedSessData,
-                        biliJct = preferences.getString("bili_jct", null),
-                        dedeUserId = preferences.getString("dede_user_id", null),
-                        dedeUserIdCkMd5 = preferences.getString("dede_user_id_ckmd5", null)
-                    )
-                )
-                val user = BiliIntegration.getCurrentUserProfile()
-                val importedPlaylists = BiliIntegration.importFavoritePlaylists(user.mid)
-                replaceImportedPlaylists(importedPlaylists)
-                loginState = loginState.copy(
-                    userName = user.name,
-                    avatarUrl = user.avatarUrl,
-                    statusText = if (importedPlaylists.isEmpty()) {
-                        "已恢复登录 ${user.name}，但暂未同步到可用收藏夹"
-                    } else {
-                        "已恢复登录 ${user.name}，已读取 ${importedPlaylists.size} 个 B 站收藏夹"
-                    }
-                )
-            }.onFailure {
+        restoreSavedSession(preferences)
+            ?.onSuccess { result ->
+                replaceImportedPlaylists(result.importedPlaylists)
+                loginState = result.loginState
+            }
+            ?.onFailure {
                 preferences.edit().clear().apply()
                 loginState = loginState.copy(
                     userName = null,
@@ -1864,7 +2470,6 @@ fun MusicApp(
                     statusText = "登录态已失效，请重新扫码登录"
                 )
             }
-        }
     }
 
     LaunchedEffect(artworkCacheLimit) {
@@ -1923,13 +2528,14 @@ fun MusicApp(
             context.stopService(Intent(context, PlaybackControlService::class.java))
             abandonPlaybackAudioFocus()
             mediaPlayer.release()
+            videoPlayer.release()
         }
     }
 
     LaunchedEffect(Unit) {
-        PlaybackControlBridge.commands.collect { command ->
+        PlaybackControlBridge.commands.collect { event ->
             val song = latestActivePlayerSong ?: return@collect
-            when (command) {
+            when (event.command) {
                 PlaybackControlCommand.PLAY -> {
                     if (!latestIsPlaying) {
                         latestTogglePlayback(song)
@@ -1955,6 +2561,11 @@ fun MusicApp(
                     }
                     playSong(previous, addCurrentToHistory = false)
                 }
+                PlaybackControlCommand.SEEK_TO -> {
+                    event.positionMs?.let { positionMs ->
+                        seekToPosition(song = song, positionMs = positionMs)
+                    }
+                }
             }
         }
     }
@@ -1964,8 +2575,13 @@ fun MusicApp(
         if (song == null) {
             context.stopService(Intent(context, PlaybackControlService::class.java))
         } else {
-            val currentPosition = runCatching { mediaPlayer.currentPosition.toLong() }
-                .getOrElse { (song.durationSeconds * 1000L * progress.coerceIn(0f, 1f)).toLong() }
+            val currentPosition = if (playerContentMode == PlayerContentMode.VIDEO) {
+                runCatching { videoPlayer.currentPosition }
+                    .getOrElse { (song.durationSeconds * 1000L * progress.coerceIn(0f, 1f)).toLong() }
+            } else {
+                runCatching { mediaPlayer.currentPosition.toLong() }
+                    .getOrElse { (song.durationSeconds * 1000L * progress.coerceIn(0f, 1f)).toLong() }
+            }
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, PlaybackControlService::class.java).apply {
@@ -1987,1001 +2603,220 @@ fun MusicApp(
     MusicPrototypeTheme(themeMode = themeMode) {
         CompositionLocalProvider(LocalArtworkImageLoader provides artworkImageLoader) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (transitionUnderlayVisible) {
-                    transitionUnderlay?.let { underlay ->
-                        when (underlay.route) {
-                            RootScreen.My.route -> MyPage(
-                                darkTheme = darkTheme,
-                                playlists = playlists,
-                                hiddenPlaylistIds = hiddenPlaylistIds,
-                                loginState = loginState,
-                                showLoginStatus = showLoginStatus,
-                                bottomContentPadding = underlayBottomContentPadding,
-                                onStartQrLogin = {},
-                                onStartWebLogin = {},
-                                onSyncWebLogin = {},
-                                onCloseWebLogin = {},
-                                onSyncFavorites = {},
-                                onOpenSettings = {},
-                                onLogout = {},
-                                onReorderPlaylists = {},
-                                onHidePlaylist = {},
-                                onOpenPlaylist = {}
-                            )
-
-                            RootScreen.Search.route -> SearchPage(
-                                searchState = searchState,
-                                favorites = searchState.results
-                                    .filter(::isSongCollected)
-                                    .map { it.stableKey }
-                                    .toSet(),
-                                darkTheme = darkTheme,
-                                bottomContentPadding = underlayBottomContentPadding,
-                                initialScrollSnapshot = underlay.scrollSnapshot,
-                                searchHistory = emptyList(),
-                                onKeywordChange = {},
-                                onSearch = {},
-                                onLoadMore = {},
-                                onHistorySelected = {},
-                                onRemoveHistoryItem = {},
-                                onClearHistory = {},
-                                onToggleFavorite = {},
-                                onPlaySong = {},
-                                onScrollSnapshotChange = {}
-                            )
-
-                            RootScreen.PlaylistDetail.route -> {
-                                val underlayPlaylist = underlay.playlistId?.let { playlistId ->
-                                    playlists.firstOrNull { it.id == playlistId }
-                                }
-                                if (underlayPlaylist != null) {
-                                    PlaylistDetailPage(
-                                        playlist = underlayPlaylist,
-                                        darkTheme = darkTheme,
-                                        currentPlayingSong = activePlayerSong,
-                                        bottomContentPadding = underlayBottomContentPadding,
-                                        initialScrollSnapshot = underlay.scrollSnapshot,
-                                        onBack = {},
-                                        onPlayAll = {},
-                                        onPlaySong = {},
-                                        onRetryLoad = {},
-                                        onPlayNext = {},
-                                        onBatchPlayNext = {},
-                                        onBatchCopy = {},
-                                        onBatchMove = {},
-                                        onBatchRemove = {},
-                                        onScrollSnapshotChange = {}
-                                    )
-                                }
-                            }
-
-                            else -> Unit
-                        }
-                    }
-                }
-                NavHost(
+            androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+                MusicAppTransitionUnderlay(
+                    transitionUnderlayVisible = transitionUnderlayVisible,
+                    transitionUnderlay = transitionUnderlay,
+                    darkTheme = darkTheme,
+                    playlists = playlists,
+                    hiddenPlaylistIds = hiddenPlaylistIds,
+                    loginState = loginState,
+                    showLoginStatus = showLoginStatus,
+                    searchState = searchState,
+                    activePlayerSong = activePlayerSong,
+                    playerArtworkStyle = playerArtworkStyle,
+                    playerBackgroundStyle = playerBackgroundStyle,
+                    miniPlayerArtworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                    underlayBottomContentPadding = underlayBottomContentPadding,
+                    isSongCollected = ::isSongCollected
+                )
+                MusicAppNavigationHost(
                     navController = navController,
-                    startDestination = RootScreen.My.route,
-                    enterTransition = { EnterTransition.None },
-                    exitTransition = { ExitTransition.None },
-                    popEnterTransition = { EnterTransition.None },
-                    popExitTransition = { ExitTransition.None },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            if (transitionUnderlayVisible) Color.Transparent else navHostBackgroundColor
-                        )
-                ) {
-                        composable(
-                            RootScreen.Search.route,
-                            enterTransition = {
-                                slideInHorizontally(
-                                    initialOffsetX = { -it },
-                                    animationSpec = tween(240)
-                                ) + fadeIn(
-                                    initialAlpha = 1f,
-                                    animationSpec = tween(240)
-                                )
-                            },
-                            exitTransition = {
-                                if (targetState.destination.route.shouldKeepUnderlyingScreenStill()) {
-                                    slideOutHorizontally(
-                                        targetOffsetX = { 0 },
-                                        animationSpec = tween(260)
-                                    ) + fadeOut(
-                                        targetAlpha = 1f,
-                                        animationSpec = tween(260)
-                                    )
-                                } else {
-                                    slideOutHorizontally(
-                                        targetOffsetX = { -it },
-                                        animationSpec = tween(240)
-                                    )
-                                }
-                            },
-                            popEnterTransition = {
-                                EnterTransition.None
-                            },
-                            popExitTransition = {
-                                slideOutHorizontally(
-                                    targetOffsetX = { -it },
-                                    animationSpec = tween(240)
-                                )
-                            }
-                        ) {
-                        SearchPage(
-                            searchState = searchState,
-                            favorites = searchState.results.filter(::isSongCollected).map { it.stableKey }.toSet(),
-                            darkTheme = darkTheme,
-                            bottomContentPadding = pageBottomContentPadding,
-                            initialScrollSnapshot = searchScrollSnapshot,
-                            searchHistory = searchHistory,
-                            onKeywordChange = { keyword ->
-                                searchState = searchState.copy(keyword = keyword)
-                            },
-                            onSearch = {
-                                searchSongs(searchState.keyword)
-                            },
-                            onLoadMore = { loadMoreSearchSongs() },
-                            onHistorySelected = { keyword ->
-                                searchState = searchState.copy(keyword = keyword)
-                                searchSongs(keyword)
-                            },
-                            onRemoveHistoryItem = { keyword ->
-                                persistSearchHistory(searchHistory.filterNot { it == keyword })
-                            },
-                            onClearHistory = {
-                                persistSearchHistory(emptyList())
-                            },
-                            onToggleFavorite = { id ->
-                                allPlayableSongs.firstOrNull { it.id == id }?.let(::openFavoritePicker)
-                            },
-                            onPlaySong = { song ->
-                                playSong(
-                                    song,
-                                    sourcePlaylistId = 0
-                                )
-                                playbackState = PlaybackUiState(message = "正在播放 ${song.title}")
-                            },
-                            onScrollSnapshotChange = { snapshot ->
-                                searchScrollSnapshot = snapshot
-                            }
-                        )
-                    }
-                        composable(
-                            RootScreen.My.route,
-                            enterTransition = {
-                                slideInHorizontally(
-                                    initialOffsetX = { it },
-                                    animationSpec = tween(240)
-                                ) + fadeIn(
-                                    initialAlpha = 1f,
-                                    animationSpec = tween(240)
-                                )
-                            },
-                            exitTransition = {
-                                if (targetState.destination.route == RootScreen.Search.route) {
-                                    slideOutHorizontally(
-                                        targetOffsetX = { it },
-                                        animationSpec = tween(240)
-                                    )
-                                } else {
-                                    slideOutHorizontally(
-                                        targetOffsetX = { 0 },
-                                        animationSpec = tween(260)
-                                    ) + fadeOut(
-                                        targetAlpha = 1f,
-                                        animationSpec = tween(260)
-                                    )
-                                }
-                            },
-                            popEnterTransition = {
-                                if (initialState.destination.route == RootScreen.Search.route) {
-                                    slideInHorizontally(
-                                        initialOffsetX = { it },
-                                        animationSpec = tween(240)
-                                    )
-                                } else {
-                                    EnterTransition.None
-                                }
-                            },
-                            popExitTransition = {
-                                slideOutHorizontally(
-                                    targetOffsetX = { -it },
-                                    animationSpec = tween(240)
-                                )
-                            }
-                        ) {
-                            MyPage(
-                                darkTheme = darkTheme,
-                                playlists = playlists,
-                                hiddenPlaylistIds = hiddenPlaylistIds,
-                                loginState = loginState,
-                                showLoginStatus = showLoginStatus,
-                                bottomContentPadding = pageBottomContentPadding,
-                                onStartQrLogin = {
-                                scope.launch {
-                                    loginState = loginState.copy(
-                                        isBusy = true,
-                                        qrPayload = null,
-                                        statusText = "正在生成 B 站登录二维码…"
-                                    )
-                                    runCatching {
-                                        val payload = BiliIntegration.generateQrLogin()
-                                        loginState = loginState.copy(
-                                            qrPayload = payload,
-                                            isBusy = false,
-                                            statusText = "请用 B 站 App 扫码，并在手机上确认登录"
-                                        )
-                                        while (true) {
-                                            delay(1800)
-                                            val poll = BiliIntegration.pollQrLogin(payload.qrKey)
-                                            loginState = loginState.copy(statusText = poll.message)
-                                            when (poll.status) {
-                                                BiliQrPollStatus.WaitingScan,
-                                                BiliQrPollStatus.WaitingConfirm -> Unit
+                    transitionUnderlayVisible = transitionUnderlayVisible,
+                    navHostBackgroundColor = navHostBackgroundColor,
+                    searchState = searchState,
+                    allPlayableSongs = allPlayableSongs,
+                    darkTheme = darkTheme,
+                    pageBottomContentPadding = pageBottomContentPadding,
+                    searchScrollSnapshot = searchScrollSnapshot,
+                    searchHistory = searchHistory,
+                    onSearchKeywordChange = { keyword ->
+                        searchState = searchState.copy(keyword = keyword)
+                    },
+                    onSearch = { searchSongs(searchState.keyword) },
+                    onLoadMore = { loadMoreSearchSongs() },
+                    onHistorySelected = { keyword ->
+                        searchState = searchState.copy(keyword = keyword)
+                        searchSongs(keyword)
+                    },
+                    onRemoveHistoryItem = { keyword ->
+                        persistSearchHistory(searchHistory.filterNot { it == keyword })
+                    },
+                    onClearHistory = { persistSearchHistory(emptyList()) },
+                    onToggleSearchFavorite = { id ->
+                        allPlayableSongs.firstOrNull { it.id == id }?.let(::openFavoritePicker)
+                    },
+                    onSearchPlaySong = { song ->
+                        playSong(song, sourcePlaylistId = 0)
+                        playbackState = PlaybackUiState(message = "正在播放 ${song.title}")
+                    },
+                    onSearchScrollSnapshotChange = { snapshot ->
+                        searchScrollSnapshot = snapshot
+                    },
+                    playlists = playlists,
+                    hiddenPlaylistIds = hiddenPlaylistIds,
+                    loginState = loginState,
+                    showLoginStatus = showLoginStatus,
+                    onStartQrLogin = ::startQrLogin,
+                    onStartWebLogin = ::startWebLogin,
+                    onSyncWebLogin = ::syncSessionFromWebCookies,
+                    onCloseWebLogin = ::closeWebLogin,
+                    onRequestSyncFavorites = { syncFavoritesConfirmVisible = true },
+                    onOpenSettings = ::openSettingsScreen,
+                    onRequestLogout = { logoutConfirmVisible = true },
+                    onReorderPlaylists = ::setImportedPlaylistOrder,
+                    onHidePlaylist = ::hidePlaylist,
+                    onOpenPlaylist = { playlistId ->
+                        navController.navigate(RootScreen.PlaylistDetail.create(playlistId))
+                    },
+                    allowAudioMixing = allowAudioMixing,
+                    keepPlayerScreenOn = keepPlayerScreenOn,
+                    playerArtworkStyle = playerArtworkStyle,
+                    playerBackgroundStyle = playerBackgroundStyle,
+                    onToggleAudioMixing = ::updateAllowAudioMixing,
+                    onToggleKeepPlayerScreenOn = ::updateKeepPlayerScreenOn,
+                    onUpdatePlayerArtworkStyle = ::updatePlayerArtworkStyle,
+                    onUpdatePlayerBackgroundStyle = ::updatePlayerBackgroundStyle,
+                    onOpenAppearance = { openSettingsSubPage(RootScreen.SettingsAppearance.route) },
+                    onOpenPlayerArtworkStyle = { openSettingsSubPage(RootScreen.SettingsPlayback.route) },
+                    onOpenHiddenPlaylists = { openSettingsSubPage(RootScreen.SettingsHiddenPlaylists.route) },
+                    onOpenCacheSettings = { openSettingsSubPage(RootScreen.SettingsCache.route) },
+                    themeMode = themeMode,
+                    onThemeModeChange = ::updateThemeMode,
+                    onTogglePlaylistVisibility = ::togglePlaylistVisibility,
+                    onRestoreAllPlaylists = ::restoreAllPlaylists,
+                    cacheSettingsState = cacheSettingsState,
+                    onSelectArtworkCacheLimit = ::updateArtworkCacheLimit,
+                    onRequestClearCache = { clearCacheConfirmVisible = true },
+                    currentPlayingSong = activePlayerSong,
+                    playlistDetailScrollSnapshot = playlistDetailScrollSnapshot,
+                    onPlaylistDetailScrollSnapshotChange = { snapshot ->
+                        playlistDetailScrollSnapshot = snapshot
+                    },
+                    onEnsurePlaylistSongsLoaded = ::ensurePlaylistSongsLoaded,
+                    onPlaylistPlayAll = ::playAllFromPlaylist,
+                    onPlaylistPlaySong = { playlist, song ->
+                        playSongAndOpenPlayer(song = song, sourcePlaylistId = playlist.id)
+                    },
+                    onPlaylistRetryLoad = { playlist ->
+                        ensurePlaylistSongsLoaded(playlist.id, forceRefresh = true)
+                    },
+                    onPlaylistPlayNext = { playlist, song ->
+                        enqueueAsNext(song, preferredPlaylistId = playlist.id)
+                        showMessage("已添加到下一首播放")
+                    },
+                    onPlaylistBatchPlayNext = { playlist, songs ->
+                        enqueueSongsAsNext(songs, preferredPlaylistId = playlist.id)
+                        showMessage("已添加 ${songs.size} 首到下一首播放")
+                    },
+                    onPlaylistBatchCopy = { playlist, songs ->
+                        requestBatchPlaylistAction(playlist, songs, BatchPlaylistAction.COPY)
+                    },
+                    onPlaylistBatchMove = { playlist, songs ->
+                        requestBatchPlaylistAction(playlist, songs, BatchPlaylistAction.MOVE)
+                    },
+                    onPlaylistBatchRemove = ::removeSongsFromPlaylist,
+                    currentSongId = currentSongId,
+                    currentSongSnapshot = currentSongSnapshot,
+                    playbackMode = playbackMode,
+                    playerContentMode = playerContentMode,
+                    progress = progress,
+                    isPlaying = isPlaying,
+                    currentChapters = currentChapters,
+                    chaptersLoading = chaptersLoading,
+                    currentAudioQualityLabel = playbackState.currentAudioQualityLabel,
+                    audioQualityOptions = audioQualityOptions,
+                    audioQualityOptionsLoading = audioQualityOptionsLoading,
+                    displayPlayQueue = displayPlayQueue,
+                    miniPlayerArtworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                    videoPlayer = videoPlayer,
+                    isVideoPlayerPrepared = isVideoPlayerPrepared,
+                    isVideoFullscreen = isVideoFullscreen,
+                    isSongCollected = ::isSongCollected,
+                    onPlayerSongActivated = { song ->
+                        currentSongId = song.id
+                        currentSongSnapshot = song
+                    },
+                    onPlayerBack = { song ->
+                        currentSongSnapshot = song
+                        collapsePlayer()
+                    },
+                    onPlayerToggleContentMode = ::togglePlayerContentMode,
+                    onPlayerToggleVideoFullscreen = {
+                        isVideoFullscreen = !isVideoFullscreen
+                    },
+                    onPlayerSelectChapter = ::jumpToChapter,
+                    onPlayerSelectQueueSong = ::playSong,
+                    onOpenPlayerComments = { song ->
+                        val streamInfo = song.streamInfo
+                        if (streamInfo == null) {
+                            showMessage("当前歌曲没有可查看的评论区")
+                        } else {
+                            transitionUnderlay = currentTransitionUnderlay()
+                            navController.navigate(RootScreen.PlayerComments.create(song.id))
+                        }
+                    },
+                    onOpenAudioQualitySheet = ::openAudioQualitySheet,
+                    onDismissAudioQualitySheet = ::dismissAudioQualitySheet,
+                    onSelectAudioQuality = ::applyAudioQualityOption,
+                    onPlayerToggleFavorite = ::togglePlayerFavorite,
+                    onPlayerProgressChange = ::seekSong,
+                    onPlayerPlayPause = ::togglePlayback,
+                    onPlayerPrev = ::playPreviousSong,
+                    onPlayerNext = ::playNextSong,
+                    onPlayerTogglePlaybackMode = ::cyclePlaybackMode
+                )
 
-                                                BiliQrPollStatus.Expired -> {
-                                                    loginState = loginState.copy(
-                                                        isBusy = false,
-                                                        qrPayload = null,
-                                                        statusText = poll.message
-                                                    )
-                                                    return@launch
-                                                }
-
-                                                BiliQrPollStatus.Success -> {
-                                                    loginState = loginState.copy(
-                                                        isBusy = true,
-                                                        statusText = "扫码成功，正在读取账号信息…"
-                                                    )
-                                                    val user = BiliIntegration.finalizeLogin(poll.confirmUrl)
-                                                    loginState = loginState.copy(
-                                                        isBusy = true,
-                                                        statusText = "扫码成功，正在读取收藏夹列表…"
-                                                    )
-                                                    val importedPlaylists = BiliIntegration.importFavoritePlaylists(user.mid)
-                                                    replaceImportedPlaylists(importedPlaylists)
-                                                    BiliIntegration.exportSession()?.let { session ->
-                                                        preferences.edit()
-                                                            .putString("sess_data", session.sessData)
-                                                            .putString("bili_jct", session.biliJct)
-                                                            .putString("dede_user_id", session.dedeUserId)
-                                                            .putString("dede_user_id_ckmd5", session.dedeUserIdCkMd5)
-                                                            .apply()
-                                                    }
-                                                    loginState = loginState.copy(
-                                                        userName = user.name,
-                                                        avatarUrl = user.avatarUrl,
-                                                        qrPayload = null,
-                                                        isBusy = false,
-                                                        statusText = if (importedPlaylists.isEmpty()) {
-                                                            "已登录 ${user.name}，但暂未同步到可用收藏夹"
-                                                        } else {
-                                                            "已登录 ${user.name}，已读取 ${importedPlaylists.size} 个 B 站收藏夹，歌曲将在打开时加载"
-                                                        }
-                                                    )
-                                                    return@launch
-                                                }
-                                            }
-                                        }
-                                    }.onFailure { error ->
-                                        loginState = loginState.copy(
-                                            isBusy = false,
-                                            qrPayload = null,
-                                            statusText = error.message ?: "登录失败，请稍后再试"
-                                        )
-                                    }
-                                }
-                            },
-                                onStartWebLogin = {
-                                    startWebLogin()
-                                },
-                                onSyncWebLogin = {
-                                    syncSessionFromWebCookies()
-                                },
-                                onCloseWebLogin = {
-                                    closeWebLogin()
-                                },
-                                onSyncFavorites = {
-                                    syncFavoritesConfirmVisible = true
-                                },
-                                onOpenSettings = {
-                                    transitionUnderlay = currentTransitionUnderlay()
-                                    navController.navigate(RootScreen.Settings.route) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onLogout = {
-                                    logoutConfirmVisible = true
-                                },
-                                onReorderPlaylists = ::setImportedPlaylistOrder,
-                                onHidePlaylist = { playlistId ->
-                                    if (!hiddenPlaylistIds.contains(playlistId)) {
-                                        hiddenPlaylistIds.add(playlistId)
-                                        persistHiddenPlaylists()
-                                        showMessage("已隐藏收藏夹")
-                                    }
-                                },
-                                onOpenPlaylist = { playlistId ->
-                                    navController.navigate(RootScreen.PlaylistDetail.create(playlistId))
-                                }
-                            )
-                        }
-                    composable(
-                        RootScreen.Settings.route,
-                        enterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(260)
-                            ) + fadeIn(
-                                initialAlpha = 1f,
-                                animationSpec = tween(260)
-                            )
-                        },
-                        exitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { -it / 8 },
-                                animationSpec = tween(220)
-                            )
-                        },
-                        popEnterTransition = {
-                            EnterTransition.None
-                        },
-                        popExitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { it },
-                                animationSpec = tween(260)
-                            )
-                        }
-                    ) {
-                        SettingsPage(
-                            darkTheme = darkTheme,
-                            allowAudioMixing = allowAudioMixing,
-                            keepPlayerScreenOn = keepPlayerScreenOn,
-                            playerArtworkStyle = playerArtworkStyle,
-                            onBack = { navController.popBackStack() },
-                            onToggleAudioMixing = ::updateAllowAudioMixing,
-                            onToggleKeepPlayerScreenOn = ::updateKeepPlayerScreenOn,
-                            onOpenAppearance = {
-                                navController.navigate(RootScreen.SettingsAppearance.route) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onOpenPlayerArtworkStyle = {
-                                navController.navigate(RootScreen.SettingsPlayback.route) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onOpenHiddenPlaylists = {
-                                navController.navigate(RootScreen.SettingsHiddenPlaylists.route) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onOpenCacheSettings = {
-                                navController.navigate(RootScreen.SettingsCache.route) {
-                                    launchSingleTop = true
-                                }
-                            }
-                        )
-                    }
-                    composable(
-                        RootScreen.SettingsPlayback.route,
-                        enterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(260)
-                            ) + fadeIn(
-                                initialAlpha = 1f,
-                                animationSpec = tween(260)
-                            )
-                        },
-                        exitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { -it / 8 },
-                                animationSpec = tween(220)
-                            )
-                        },
-                        popEnterTransition = {
-                            EnterTransition.None
-                        },
-                        popExitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { it },
-                                animationSpec = tween(260)
-                            )
-                        }
-                    ) {
-                        PlaybackSettingsPage(
-                            darkTheme = darkTheme,
-                            playerArtworkStyle = playerArtworkStyle,
-                            onBack = { navController.popBackStack() },
-                            onArtworkStyleChange = ::updatePlayerArtworkStyle
-                        )
-                    }
-                    composable(
-                        RootScreen.SettingsAppearance.route,
-                        enterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(260)
-                            ) + fadeIn(
-                                initialAlpha = 1f,
-                                animationSpec = tween(260)
-                            )
-                        },
-                        exitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { -it / 8 },
-                                animationSpec = tween(220)
-                            )
-                        },
-                        popEnterTransition = {
-                            EnterTransition.None
-                        },
-                        popExitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { it },
-                                animationSpec = tween(260)
-                            )
-                        }
-                    ) {
-                        AppearanceSettingsPage(
-                            darkTheme = darkTheme,
-                            themeMode = themeMode,
-                            onBack = { navController.popBackStack() },
-                            onThemeModeChange = ::updateThemeMode
-                        )
-                    }
-                    composable(
-                        RootScreen.SettingsHiddenPlaylists.route,
-                        enterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(260)
-                            ) + fadeIn(
-                                initialAlpha = 1f,
-                                animationSpec = tween(260)
-                            )
-                        },
-                        exitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { -it / 8 },
-                                animationSpec = tween(220)
-                            )
-                        },
-                        popEnterTransition = {
-                            EnterTransition.None
-                        },
-                        popExitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { it },
-                                animationSpec = tween(260)
-                            )
-                        }
-                    ) {
-                        HiddenPlaylistsSettingsPage(
-                            darkTheme = darkTheme,
-                            playlists = playlists,
-                            hiddenPlaylistIds = hiddenPlaylistIds,
-                            onBack = { navController.popBackStack() },
-                            onTogglePlaylistVisibility = { playlistId ->
-                                if (hiddenPlaylistIds.contains(playlistId)) {
-                                    hiddenPlaylistIds.remove(playlistId)
-                                } else {
-                                    hiddenPlaylistIds.add(playlistId)
-                                }
-                                persistHiddenPlaylists()
-                            },
-                            onRestoreAllPlaylists = {
-                                hiddenPlaylistIds.clear()
-                                persistHiddenPlaylists()
-                            }
-                        )
-                    }
-                    composable(
-                        RootScreen.SettingsCache.route,
-                        enterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(260)
-                            ) + fadeIn(
-                                initialAlpha = 1f,
-                                animationSpec = tween(260)
-                            )
-                        },
-                        exitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { -it / 8 },
-                                animationSpec = tween(220)
-                            )
-                        },
-                        popEnterTransition = {
-                            EnterTransition.None
-                        },
-                        popExitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { it },
-                                animationSpec = tween(260)
-                            )
-                        }
-                    ) {
-                        CacheSettingsPage(
-                            darkTheme = darkTheme,
-                            state = cacheSettingsState,
-                            onBack = { navController.popBackStack() },
-                            onSelectLimit = ::updateArtworkCacheLimit,
-                            onClearCache = { clearCacheConfirmVisible = true }
-                        )
-                    }
-                    composable(
-                        route = RootScreen.PlaylistDetail.route,
-                        arguments = listOf(navArgument("id") { type = NavType.IntType }),
-                        enterTransition = {
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(260)
-                            ) + fadeIn(
-                                initialAlpha = 1f,
-                                animationSpec = tween(260)
-                            )
-                            },
-                            exitTransition = {
-                                if (targetState.destination.route.isPlayerDestination()) {
-                                    slideOutVertically(
-                                        targetOffsetY = { 0 },
-                                        animationSpec = tween(durationMillis = 260)
-                                    ) + fadeOut(
-                                        targetAlpha = 1f,
-                                        animationSpec = tween(260)
-                                    )
-                                } else {
-                                    slideOutHorizontally(
-                                        targetOffsetX = { -it / 8 },
-                                        animationSpec = tween(220)
-                                    )
-                                }
-                            },
-                        popEnterTransition = {
-                            EnterTransition.None
-                        },
-                        popExitTransition = {
-                            slideOutHorizontally(
-                                targetOffsetX = { it },
-                                animationSpec = tween(260)
-                            )
-                        }
-                    ) { entry ->
-                        val playlistId = entry.arguments?.getInt("id") ?: return@composable
-                        val playlist = playlists.firstOrNull { it.id == playlistId } ?: return@composable
-                        LaunchedEffect(playlist.id, playlist.isLoaded, playlist.isLoading) {
-                            if (!playlist.isLoaded && !playlist.isLoading) {
-                                ensurePlaylistSongsLoaded(playlist.id)
-                            }
-                        }
-                        PlaylistDetailPage(
-                            playlist = playlist,
-                            darkTheme = darkTheme,
-                            currentPlayingSong = activePlayerSong,
-                            bottomContentPadding = pageBottomContentPadding,
-                            initialScrollSnapshot = playlistDetailScrollSnapshot,
-                            onBack = { navController.popBackStack() },
-                            onPlayAll = {
-                                val latestPlaylist = playlists.firstOrNull { it.id == playlist.id } ?: playlist
-                                val startPlaylistPlayback: (Playlist) -> Unit = { playablePlaylist ->
-                                    updatePlaybackSource(playablePlaylist.id)
-                                    queuedPrioritySongs = emptyList()
-                                    playbackHistory = emptyList()
-                                    selectPlaylistStartSong(playablePlaylist.songs)?.let { startSong ->
-                                        playSongAndOpenPlayer(
-                                            song = startSong,
-                                            sourcePlaylistId = playablePlaylist.id,
-                                            addCurrentToHistory = false,
-                                            forceRestart = true
-                                        )
-                                    }
-                                }
-                                if (latestPlaylist.songs.isNotEmpty()) {
-                                    startPlaylistPlayback(latestPlaylist)
-                                } else {
-                                    ensurePlaylistSongsLoaded(playlist.id) { loadedPlaylist ->
-                                        startPlaylistPlayback(loadedPlaylist)
-                                    }
-                                }
-                            },
-                            onPlaySong = { song ->
-                                playSongAndOpenPlayer(
-                                    song = song,
-                                    sourcePlaylistId = playlist.id
-                                )
-                            },
-                            onRetryLoad = {
-                                ensurePlaylistSongsLoaded(playlist.id, forceRefresh = true)
-                            },
-                            onPlayNext = { song ->
-                                enqueueAsNext(song, preferredPlaylistId = playlist.id)
-                                showMessage("已添加到下一首播放")
-                            },
-                            onBatchPlayNext = { songs ->
-                                enqueueSongsAsNext(songs, preferredPlaylistId = playlist.id)
-                                showMessage("已添加 ${songs.size} 首到下一首播放")
-                            },
-                            onBatchCopy = { songs ->
-                                val hasTarget = playlists.any {
-                                    it.remoteMediaId != null &&
-                                        !hiddenPlaylistIds.contains(it.id) &&
-                                        it.id != playlist.id
-                                }
-                                if (!hasTarget) {
-                                    showMessage("当前没有可用的目标歌单")
-                                } else {
-                                    batchPlaylistActionState = BatchPlaylistActionState(
-                                        sourcePlaylistId = playlist.id,
-                                        songs = songs,
-                                        action = BatchPlaylistAction.COPY
-                                    )
-                                }
-                            },
-                            onBatchMove = { songs ->
-                                val hasTarget = playlists.any {
-                                    it.remoteMediaId != null &&
-                                        !hiddenPlaylistIds.contains(it.id) &&
-                                        it.id != playlist.id
-                                }
-                                if (!hasTarget) {
-                                    showMessage("当前没有可用的目标歌单")
-                                } else {
-                                    batchPlaylistActionState = BatchPlaylistActionState(
-                                        sourcePlaylistId = playlist.id,
-                                        songs = songs,
-                                        action = BatchPlaylistAction.MOVE
-                                    )
-                                }
-                            },
-                            onBatchRemove = { songs ->
-                                scope.launch {
-                                    val remotePlaylist = playlists.firstOrNull { it.id == playlist.id && it.remoteMediaId != null }
-                                        ?: return@launch
-                                    var updatedPlaylist = remotePlaylist
-                                    songs.forEach { song ->
-                                        runCatching {
-                                            BiliIntegration.removeSongFromFavoriteFolder(updatedPlaylist, song)
-                                        }.onSuccess { refreshed ->
-                                            updatedPlaylist = refreshed
-                                        }.onFailure { error ->
-                                            playbackState = PlaybackUiState(message = error.message ?: "批量取消收藏失败")
-                                            return@launch
-                                        }
-                                    }
-                                    replacePlaylist(updatedPlaylist)
-                                    if (currentSourcePlaylistId == updatedPlaylist.id) {
-                                        syncPlaybackQueueWithPlaylist(updatedPlaylist.id)
-                                    }
-                                    showMessage("已取消收藏 ${songs.size} 首歌曲")
-                                }
-                            },
-                            onScrollSnapshotChange = { snapshot ->
-                                playlistDetailScrollSnapshot = snapshot
-                            }
-                        )
-                    }
-                        composable(
-                            route = RootScreen.Player.route,
-                            arguments = listOf(
-                                navArgument("id") { type = NavType.IntType },
-                                navArgument("nonce") {
-                                    type = NavType.IntType
-                                    defaultValue = 0
-                                }
-                            ),
-                            enterTransition = {
-                                slideInVertically(
-                                    initialOffsetY = { fullHeight -> fullHeight },
-                                    animationSpec = tween(durationMillis = 260)
-                                ) + fadeIn(
-                                    initialAlpha = 1f,
-                                    animationSpec = tween(260)
-                                )
-                            },
-                            exitTransition = {
-                                ExitTransition.None
-                            },
-                            popEnterTransition = {
-                                EnterTransition.None
-                            },
-                            popExitTransition = {
-                                slideOutVertically(
-                                    targetOffsetY = { fullHeight -> fullHeight },
-                                    animationSpec = tween(durationMillis = 280)
-                                )
-                            }
-                        ) { entry ->
-                            val songId = entry.arguments?.getInt("id") ?: currentSongId
-                            val routeSong = allPlayableSongs.firstOrNull { it.id == songId }
-                                ?: currentSongSnapshot?.takeIf { it.id == songId }
-                            val song = activePlayerSong ?: routeSong ?: return@composable
-                            LaunchedEffect(song.id) {
-                                currentSongId = song.id
-                                currentSongSnapshot = song
-                            }
-                            PlayerPage(
-                                song = song,
-                            progress = progress,
-                            isPlaying = isPlaying,
-                            isFavorite = isSongCollected(song),
-                            playbackMode = playbackMode,
-                            modeHint = modeHintText,
-                            artworkStyle = playerArtworkStyle,
-                            artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
-                            darkTheme = darkTheme,
-                            onBack = {
-                                currentSongSnapshot = song
-                                collapsePlayer()
-                            },
-                            chapters = currentChapters,
-                            chaptersLoading = chaptersLoading,
-                            playQueue = displayPlayQueue,
-                            onSelectChapter = { chapter -> jumpToChapter(song, chapter) },
-                            onSelectQueueSong = { selectedSong -> playSong(selectedSong) },
-                            onToggleFavorite = {
-                                val sourcePlaylist = resolveCurrentSourcePlaylist(song)
-                                if (sourcePlaylist != null && isSongCollected(song)) {
-                                    scope.launch {
-                                        runCatching {
-                                            BiliIntegration.removeSongFromFavoriteFolder(sourcePlaylist, song)
-                                        }.onSuccess { updatedPlaylist ->
-                                            replacePlaylist(updatedPlaylist)
-                                            if (currentSourcePlaylistId == updatedPlaylist.id) {
-                                                syncPlaybackQueueWithPlaylist(updatedPlaylist.id)
-                                            }
-                                            showMessage("已从 ${sourcePlaylist.name} 移除")
-                                        }.onFailure { error ->
-                                            playbackState = PlaybackUiState(message = error.message ?: "操作失败")
-                                        }
-                                    }
-                                } else {
-                                    openFavoritePicker(song)
-                                }
-                            },
-                            onProgressChange = { seekSong(song, it) },
-                            onPlayPause = { togglePlayback(song) },
-                            onPrev = {
-                                val prev = if (playbackMode == PlaybackMode.SHUFFLE) {
-                                    consumePreviousHistorySong() ?: previousSong(song)
-                                } else {
-                                    previousSong(song)
-                                }
-                                playSong(prev, addCurrentToHistory = false)
-                            },
-                            onNext = {
-                                val next = nextSong(song)
-                                playSong(next)
-                            },
-                            onTogglePlaybackMode = { cyclePlaybackMode() }
-                            )
-                        }
-                }
-
-                if (bottomChromeState.displayed) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .onSizeChanged { bottomChromeState.heightPx = it.height }
-                            .graphicsLayer {
-                                translationY = bottomChromeState.offsetPx.value
-                                alpha = bottomChromeState.alpha.value
-                            }
-                    ) {
-                        if (bottomChromeState.displayedMiniPlayerVisible) {
-                        bottomChromeState.displayedMiniPlayerSong?.let { song ->
-                            MiniPlayer(
-                                song = song,
-                                isPlaying = isPlaying,
-                                rotationDegrees = miniPlayerArtworkRotationDegrees,
-                                darkTheme = darkTheme,
-                                modifier = Modifier
-                                    .padding(
-                                        bottom = if (bottomChromeState.displayedTabsVisible) 0.dp else 4.dp + bottomInset
-                                    ),
-                                onOpenPlayer = { navigateToPlayerSong(song) },
-                                onPlayPause = { togglePlayback(song) },
-                                onNext = { playSong(nextSong(song)) }
-                            )
-                        }
-                        }
-                        if (bottomChromeState.displayedTabsVisible) {
-                            BottomTabs(
-                                navController = navController,
-                                tabs = tabs,
-                                darkTheme = darkTheme
-                            )
-                        }
-                    }
-                }
+                MusicAppBottomChrome(
+                    bottomChromeState = bottomChromeState,
+                    bottomInset = bottomInset,
+                    navController = navController,
+                    tabs = tabs,
+                    darkTheme = darkTheme,
+                    isPlaying = isPlaying,
+                    miniPlayerArtworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                    onOpenPlayer = ::navigateToPlayerSong,
+                    onPlayPause = ::togglePlayback,
+                    onNext = ::playNextSong
+                )
 
                 TopHintOverlay(
                     message = modeHintText,
                     darkTheme = darkTheme,
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
+                        .align(androidx.compose.ui.Alignment.TopCenter)
                         .statusBarsPadding()
                         .padding(top = if (isPlayerRoute) 14.dp else 10.dp, start = 20.dp, end = 20.dp)
                 )
             }
 
-            favoritePickerState?.let { picker ->
-                FavoritePlaylistDialog(
-                    song = picker.song,
-                    playlists = playlists.filter {
-                        it.remoteMediaId != null && !hiddenPlaylistIds.contains(it.id)
-                    },
-                    darkTheme = darkTheme,
-                    onDismiss = { favoritePickerState = null },
-                    onTogglePlaylist = { playlist, isCollected ->
-                        favoritePickerState = null
-                        scope.launch {
-                            runCatching {
-                                if (isCollected) {
-                                    BiliIntegration.removeSongFromFavoriteFolder(playlist, picker.song)
-                                } else {
-                                    BiliIntegration.addSongToFavoriteFolder(playlist, picker.song)
-                                }
-                            }.onSuccess { updatedPlaylist ->
-                                replacePlaylist(updatedPlaylist)
-                                val message = if (isCollected) {
-                                    "已从 ${playlist.name} 移除"
-                                } else {
-                                    "已收藏到 ${playlist.name}"
-                                }
-                                showMessage(message)
-                            }.onFailure { error ->
-                                playbackState = PlaybackUiState(message = error.message ?: "操作失败")
-                            }
-                        }
-                    }
-                )
-            }
-
-            batchPlaylistActionState?.let { batchState ->
-                BatchPlaylistSelectionSheet(
-                    darkTheme = darkTheme,
-                    title = if (batchState.action == BatchPlaylistAction.COPY) "复制到歌单" else "移动到歌单",
-                    playlists = playlists.filter {
-                        it.remoteMediaId != null &&
-                            !hiddenPlaylistIds.contains(it.id) &&
-                            it.id != batchState.sourcePlaylistId
-                    },
-                    onDismiss = { batchPlaylistActionState = null },
-                    onSelectPlaylist = { targetPlaylist ->
-                        val actionState = batchPlaylistActionState ?: return@BatchPlaylistSelectionSheet
-                        batchPlaylistActionState = null
-                        scope.launch {
-                            val sourcePlaylist = playlists.firstOrNull { it.id == actionState.sourcePlaylistId && it.remoteMediaId != null }
-                                ?: return@launch
-                            var updatedTargetPlaylist = targetPlaylist
-                            actionState.songs.forEach { song ->
-                                runCatching {
-                                    BiliIntegration.addSongToFavoriteFolder(updatedTargetPlaylist, song)
-                                }.onSuccess { refreshedTarget ->
-                                    updatedTargetPlaylist = refreshedTarget
-                                }.onFailure { error ->
-                                    playbackState = PlaybackUiState(message = error.message ?: "批量操作失败")
-                                    return@launch
-                                }
-                            }
-                            replacePlaylist(updatedTargetPlaylist)
-                            var updatedSourcePlaylist = sourcePlaylist
-                            if (actionState.action == BatchPlaylistAction.MOVE) {
-                                actionState.songs.forEach { song ->
-                                    runCatching {
-                                        BiliIntegration.removeSongFromFavoriteFolder(updatedSourcePlaylist, song)
-                                    }.onSuccess { refreshedSource ->
-                                        updatedSourcePlaylist = refreshedSource
-                                    }.onFailure { error ->
-                                        playbackState = PlaybackUiState(message = error.message ?: "批量移动失败")
-                                        return@launch
-                                    }
-                                }
-                                replacePlaylist(updatedSourcePlaylist)
-                                if (currentSourcePlaylistId == updatedSourcePlaylist.id) {
-                                    syncPlaybackQueueWithPlaylist(updatedSourcePlaylist.id)
-                                }
-                            }
-                            if (currentSourcePlaylistId == updatedTargetPlaylist.id) {
-                                syncPlaybackQueueWithPlaylist(updatedTargetPlaylist.id)
-                            }
-                            showMessage(
-                                if (actionState.action == BatchPlaylistAction.COPY) {
-                                    "已复制 ${actionState.songs.size} 首到 ${targetPlaylist.name}"
-                                } else {
-                                    "已移动 ${actionState.songs.size} 首到 ${targetPlaylist.name}"
-                                }
-                            )
-                        }
-                    }
-                )
-            }
-
-            if (clearCacheConfirmVisible) {
-                AlertDialog(
-                    onDismissRequest = { clearCacheConfirmVisible = false },
-                    title = { Text("清理缓存") },
-                    text = { Text("确定清理封面缓存吗？这里只有图片缓存，清理后不会删除登录态，也不会影响在线音源播放。") },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                clearCacheConfirmVisible = false
-                                scope.launch {
-                                    cacheSettingsState = cacheSettingsState.copy(isClearing = true)
-                                    ArtworkImageLoaderProvider.clearAll(context)
-                                    cacheSettingsState = cacheSettingsState.copy(
-                                        isClearing = false,
-                                        currentUsageBytes = ArtworkImageLoaderProvider.cacheUsageBytes(context)
-                                    )
-                                    showMessage("缓存已清理")
-                                }
-                            }
-                        ) {
-                            Text("清理")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { clearCacheConfirmVisible = false }) {
-                            Text("取消")
-                        }
-                    }
-                )
-            }
-
-            if (logoutConfirmVisible) {
-                AlertDialog(
-                    onDismissRequest = { logoutConfirmVisible = false },
-                    title = { Text("退出登录") },
-                    text = { Text("确定退出当前账号吗？") },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                logoutConfirmVisible = false
-                                logout()
-                            }
-                        ) {
-                            Text("退出")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { logoutConfirmVisible = false }) {
-                            Text("取消")
-                        }
-                    }
-                )
-            }
-
-            if (syncFavoritesConfirmVisible) {
-                AlertDialog(
-                    onDismissRequest = { syncFavoritesConfirmVisible = false },
-                    title = { Text("同步收藏夹") },
-                    text = { Text("确定同步最新的哔哩哔哩收藏夹和收藏夹明细吗？已隐藏的收藏夹会继续保持隐藏。") },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                syncFavoritesConfirmVisible = false
-                                syncFavoritePlaylists()
-                            }
-                        ) {
-                            Text("同步")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { syncFavoritesConfirmVisible = false }) {
-                            Text("取消")
-                        }
-                    }
-                )
-            }
+            MusicAppModalHost(
+                favoritePickerState = favoritePickerState,
+                batchPlaylistActionState = batchPlaylistActionState,
+                playlists = playlists,
+                hiddenPlaylistIds = hiddenPlaylistIds,
+                darkTheme = darkTheme,
+                clearCacheConfirmVisible = clearCacheConfirmVisible,
+                logoutConfirmVisible = logoutConfirmVisible,
+                syncFavoritesConfirmVisible = syncFavoritesConfirmVisible,
+                onDismissFavoritePicker = { favoritePickerState = null },
+                onToggleFavoritePlaylist = ::toggleFavoritePlaylist,
+                onDismissBatchAction = { batchPlaylistActionState = null },
+                onSelectBatchPlaylist = ::executeBatchPlaylistAction,
+                onDismissClearCache = { clearCacheConfirmVisible = false },
+                onConfirmClearCache = ::clearArtworkCache,
+                onDismissLogoutConfirm = { logoutConfirmVisible = false },
+                onConfirmLogout = {
+                    logoutConfirmVisible = false
+                    logout()
+                },
+                onDismissSyncFavoritesConfirm = { syncFavoritesConfirmVisible = false },
+                onConfirmSyncFavorites = {
+                    syncFavoritesConfirmVisible = false
+                    syncFavoritePlaylists()
+                }
+            )
         }
         }
     }
 }
-
-private fun Int.floorMod(size: Int): Int = ((this % size) + size) % size

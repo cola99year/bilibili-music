@@ -1,0 +1,284 @@
+package com.codex.musicprototype
+
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+
+/**
+ * 在设置页和播放器转场期间渲染底层页面快照。
+ */
+@Composable
+internal fun MusicAppTransitionUnderlay(
+    transitionUnderlayVisible: Boolean,
+    transitionUnderlay: TransitionUnderlay?,
+    darkTheme: Boolean,
+    playlists: List<Playlist>,
+    hiddenPlaylistIds: List<Int>,
+    loginState: LoginUiState,
+    showLoginStatus: Boolean,
+    searchState: SearchUiState,
+    activePlayerSong: Song?,
+    playerArtworkStyle: PlayerArtworkStyle,
+    playerBackgroundStyle: PlayerBackgroundStyle,
+    miniPlayerArtworkRotationDegrees: Float,
+    underlayBottomContentPadding: Dp,
+    isSongCollected: (Song) -> Boolean
+) {
+    if (!transitionUnderlayVisible) return
+
+    transitionUnderlay?.let { underlay ->
+        when (underlay.route) {
+            RootScreen.My.route -> MyPage(
+                darkTheme = darkTheme,
+                playlists = playlists,
+                hiddenPlaylistIds = hiddenPlaylistIds,
+                loginState = loginState,
+                showLoginStatus = showLoginStatus,
+                bottomContentPadding = underlayBottomContentPadding,
+                onStartQrLogin = {},
+                onStartWebLogin = {},
+                onSyncWebLogin = {},
+                onCloseWebLogin = {},
+                onSyncFavorites = {},
+                onOpenSettings = {},
+                onLogout = {},
+                onReorderPlaylists = {},
+                onHidePlaylist = {},
+                onOpenPlaylist = {}
+            )
+
+            RootScreen.Search.route -> SearchPage(
+                searchState = searchState,
+                favorites = searchState.results
+                    .filter(isSongCollected)
+                    .map { it.stableKey }
+                    .toSet(),
+                darkTheme = darkTheme,
+                bottomContentPadding = underlayBottomContentPadding,
+                initialScrollSnapshot = underlay.scrollSnapshot,
+                searchHistory = emptyList(),
+                onKeywordChange = {},
+                onSearch = {},
+                onLoadMore = {},
+                onHistorySelected = {},
+                onRemoveHistoryItem = {},
+                onClearHistory = {},
+                onToggleFavorite = {},
+                onPlaySong = {},
+                onScrollSnapshotChange = {}
+            )
+
+            RootScreen.PlaylistDetail.route -> {
+                val underlayPlaylist = underlay.playlistId?.let { playlistId ->
+                    playlists.firstOrNull { it.id == playlistId }
+                }
+                if (underlayPlaylist != null) {
+                    PlaylistDetailPage(
+                        playlist = underlayPlaylist,
+                        darkTheme = darkTheme,
+                        currentPlayingSong = activePlayerSong,
+                        bottomContentPadding = underlayBottomContentPadding,
+                        initialScrollSnapshot = underlay.scrollSnapshot,
+                        onBack = {},
+                        onPlayAll = {},
+                        onPlaySong = {},
+                        onRetryLoad = {},
+                        onPlayNext = {},
+                        onBatchPlayNext = {},
+                        onBatchCopy = {},
+                        onBatchMove = {},
+                        onBatchRemove = {},
+                        onScrollSnapshotChange = {}
+                    )
+                }
+            }
+
+            RootScreen.Player.route,
+            RootScreen.PlayerComments.route -> {
+                val playerSong = underlay.playerSong ?: activePlayerSong
+                if (playerSong != null) {
+                    PlayerPage(
+                        song = playerSong,
+                        progress = 0f,
+                        isPlaying = false,
+                        isFavorite = isSongCollected(playerSong),
+                        playbackMode = PlaybackMode.SEQUENCE,
+                        playerContentMode = PlayerContentMode.ARTWORK,
+                        artworkStyle = playerArtworkStyle,
+                        backgroundStyle = playerBackgroundStyle,
+                        artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                        darkTheme = darkTheme,
+                        videoPlayer = null,
+                        isVideoAvailable = false,
+                        isVideoFullscreen = false,
+                        onBack = {},
+                        chapters = emptyList(),
+                        chaptersLoading = false,
+                        currentAudioQualityLabel = null,
+                        audioQualityOptions = emptyList(),
+                        audioQualityOptionsLoading = false,
+                        playQueue = listOf(playerSong),
+                        onTogglePlayerContentMode = {},
+                        onToggleVideoFullscreen = {},
+                        onSelectChapter = {},
+                        onSelectQueueSong = {},
+                        onOpenComments = {},
+                        onOpenAudioQualitySheet = {},
+                        onDismissAudioQualitySheet = {},
+                        onSelectAudioQuality = {},
+                        onToggleFavorite = {},
+                        onProgressChange = {},
+                        onPlayPause = {},
+                        onPrev = {},
+                        onNext = {},
+                        onTogglePlaybackMode = {}
+                    )
+                }
+            }
+
+            else -> Unit
+        }
+    }
+}
+
+/**
+ * 渲染底部标签栏与迷你播放器的组合区域。
+ */
+@Composable
+internal fun BoxScope.MusicAppBottomChrome(
+    bottomChromeState: BottomChromeState,
+    bottomInset: Dp,
+    navController: NavHostController,
+    tabs: List<NavTab>,
+    darkTheme: Boolean,
+    isPlaying: Boolean,
+    miniPlayerArtworkRotationDegrees: Float,
+    onOpenPlayer: (Song) -> Unit,
+    onPlayPause: (Song) -> Unit,
+    onNext: (Song) -> Unit
+) {
+    if (!bottomChromeState.displayed) return
+
+    Column(
+        modifier = Modifier
+            .align(androidx.compose.ui.Alignment.BottomCenter)
+            .onSizeChanged { bottomChromeState.heightPx = it.height }
+            .graphicsLayer {
+                translationY = bottomChromeState.offsetPx.value
+                alpha = bottomChromeState.alpha.value
+            }
+    ) {
+        if (bottomChromeState.displayedMiniPlayerVisible) {
+            bottomChromeState.displayedMiniPlayerSong?.let { song ->
+                MiniPlayer(
+                    song = song,
+                    isPlaying = isPlaying,
+                    rotationDegrees = miniPlayerArtworkRotationDegrees,
+                    darkTheme = darkTheme,
+                    modifier = Modifier.padding(
+                        bottom = if (bottomChromeState.displayedTabsVisible) 0.dp else 4.dp + bottomInset
+                    ),
+                    onOpenPlayer = { onOpenPlayer(song) },
+                    onPlayPause = { onPlayPause(song) },
+                    onNext = { onNext(song) }
+                )
+            }
+        }
+        if (bottomChromeState.displayedTabsVisible) {
+            BottomTabs(
+                navController = navController,
+                tabs = tabs,
+                darkTheme = darkTheme
+            )
+        }
+    }
+}
+
+/**
+ * 统一承载收藏、批量操作与确认弹层。
+ */
+@Composable
+internal fun MusicAppModalHost(
+    favoritePickerState: FavoritePickerState?,
+    batchPlaylistActionState: BatchPlaylistActionState?,
+    playlists: List<Playlist>,
+    hiddenPlaylistIds: List<Int>,
+    darkTheme: Boolean,
+    clearCacheConfirmVisible: Boolean,
+    logoutConfirmVisible: Boolean,
+    syncFavoritesConfirmVisible: Boolean,
+    onDismissFavoritePicker: () -> Unit,
+    onToggleFavoritePlaylist: (FavoritePickerState, Playlist, Boolean) -> Unit,
+    onDismissBatchAction: () -> Unit,
+    onSelectBatchPlaylist: (BatchPlaylistActionState, Playlist) -> Unit,
+    onDismissClearCache: () -> Unit,
+    onConfirmClearCache: () -> Unit,
+    onDismissLogoutConfirm: () -> Unit,
+    onConfirmLogout: () -> Unit,
+    onDismissSyncFavoritesConfirm: () -> Unit,
+    onConfirmSyncFavorites: () -> Unit
+) {
+    favoritePickerState?.let { picker ->
+        FavoritePlaylistDialog(
+            song = picker.song,
+            playlists = playlists.filter {
+                it.remoteMediaId != null && !hiddenPlaylistIds.contains(it.id)
+            },
+            darkTheme = darkTheme,
+            onDismiss = onDismissFavoritePicker,
+            onTogglePlaylist = { playlist, isCollected ->
+                onToggleFavoritePlaylist(picker, playlist, isCollected)
+            }
+        )
+    }
+
+    batchPlaylistActionState?.let { batchState ->
+        BatchPlaylistSelectionSheet(
+            darkTheme = darkTheme,
+            title = if (batchState.action == BatchPlaylistAction.COPY) "复制到歌单" else "移动到歌单",
+            playlists = playlists.filter {
+                it.remoteMediaId != null &&
+                    !hiddenPlaylistIds.contains(it.id) &&
+                    it.id != batchState.sourcePlaylistId
+            },
+            onDismiss = onDismissBatchAction,
+            onSelectPlaylist = { targetPlaylist ->
+                onSelectBatchPlaylist(batchState, targetPlaylist)
+            }
+        )
+    }
+
+    ConfirmationDialog(
+        visible = clearCacheConfirmVisible,
+        title = "清理缓存",
+        message = "确定清理封面缓存吗？这里只有图片缓存，清理后不会删除登录态，也不会影响在线音源播放。",
+        confirmText = "清理",
+        onDismiss = onDismissClearCache,
+        onConfirm = onConfirmClearCache
+    )
+
+    ConfirmationDialog(
+        visible = logoutConfirmVisible,
+        title = "退出登录",
+        message = "确定退出当前账号吗？",
+        confirmText = "退出",
+        onDismiss = onDismissLogoutConfirm,
+        onConfirm = onConfirmLogout
+    )
+
+    ConfirmationDialog(
+        visible = syncFavoritesConfirmVisible,
+        title = "同步收藏夹",
+        message = "确定同步最新的哔哩哔哩收藏夹和收藏夹明细吗？已隐藏的收藏夹会继续保持隐藏。",
+        confirmText = "同步",
+        onDismiss = onDismissSyncFavoritesConfirm,
+        onConfirm = onConfirmSyncFavorites
+    )
+}

@@ -44,7 +44,8 @@ data class BiliSession(
 
 data class BiliStreamInfo(
     val bvid: String,
-    val cid: Long? = null
+    val cid: Long? = null,
+    val aid: Long? = null
 )
 
 data class BiliPlayableSource(
@@ -53,6 +54,22 @@ data class BiliPlayableSource(
     val referer: String,
     val qualityLabel: String? = null,
     val qualityKey: String? = null
+)
+
+data class BiliVideoSource(
+    val videoUrl: String,
+    val width: Int,
+    val height: Int,
+    val bandwidth: Int,
+    val qualityLabel: String
+)
+
+data class BiliPlayableMediaSource(
+    val audioUrl: String,
+    val videoUrl: String,
+    val durationMillis: Long,
+    val referer: String,
+    val qualityLabel: String
 )
 
 data class BiliAudioQualityOption(
@@ -65,6 +82,25 @@ data class BiliChapter(
     val title: String,
     val startMillis: Long,
     val endMillis: Long? = null
+)
+
+data class BiliComment(
+    val id: Long,
+    val rootId: Long,
+    val authorName: String,
+    val authorAvatarUrl: String?,
+    val message: String,
+    val likeCount: Int,
+    val replyCount: Int,
+    val publishTimeText: String,
+    val replies: List<BiliComment> = emptyList()
+)
+
+data class BiliCommentPage(
+    val comments: List<BiliComment>,
+    val page: Int,
+    val totalCount: Int,
+    val hasMore: Boolean
 )
 
 data class BiliQrLoginPayload(
@@ -94,6 +130,11 @@ private data class HttpResponse(
 
 private data class CachedPlayableEntry(
     val source: BiliPlayableSource,
+    val cachedAtMillis: Long
+)
+
+private data class CachedPlayableMediaEntry(
+    val source: BiliPlayableMediaSource,
     val cachedAtMillis: Long
 )
 
@@ -142,6 +183,7 @@ private object BiliCookieStore {
 object BiliIntegration {
     private val cidCache = linkedMapOf<String, Long>()
     private val playableSourceCache = linkedMapOf<String, CachedPlayableEntry>()
+    private val playableMediaSourceCache = linkedMapOf<String, CachedPlayableMediaEntry>()
     private val playableOptionsCache = linkedMapOf<String, List<BiliAudioQualityOption>>()
     private val chapterCache = linkedMapOf<String, List<BiliChapter>>()
     private val playableSourceInFlight = linkedMapOf<String, CompletableDeferred<BiliPlayableSource>>()
@@ -215,7 +257,10 @@ object BiliIntegration {
                         artist = author,
                         album = "B站搜索结果",
                         durationSeconds = duration,
-                        streamInfo = BiliStreamInfo(bvid = bvid),
+                        streamInfo = BiliStreamInfo(
+                            bvid = bvid,
+                            aid = item.optLong("aid").takeIf { it > 0 }
+                        ),
                         coverUrl = normalizeCover(item.optString("pic")),
                         sourceUrl = "https://www.bilibili.com/video/$bvid"
                     )
@@ -402,7 +447,8 @@ object BiliIntegration {
                     durationSeconds = duration,
                     streamInfo = BiliStreamInfo(
                         bvid = bvid,
-                        cid = null
+                        cid = null,
+                        aid = media.optLong("id").takeIf { it > 0 }
                     ),
                     coverUrl = normalizeCover(media.optString("cover")),
                     sourceUrl = "https://www.bilibili.com/video/$bvid"
@@ -479,6 +525,43 @@ object BiliIntegration {
         return@withContext deferred.await()
     }
 
+    suspend fun resolvePlayableMediaSource(
+        streamInfo: BiliStreamInfo,
+        preferredQualityKey: String? = null
+    ): BiliPlayableMediaSource = withContext(Dispatchers.IO) {
+        val cid = streamInfo.cid ?: resolveCid(streamInfo.bvid)
+        val cacheKey = "${streamInfo.bvid}:$cid:${preferredQualityKey.orEmpty()}:video"
+        playableMediaSourceCache[cacheKey]
+            ?.takeIf { System.currentTimeMillis() - it.cachedAtMillis <= PLAYABLE_SOURCE_CACHE_TTL_MS }
+            ?.let { return@withContext it.source }
+            ?: playableMediaSourceCache.remove(cacheKey)
+
+        val playUrlResponse = getJson(
+            url = "https://api.bilibili.com/x/player/playurl?bvid=${streamInfo.bvid}&cid=$cid&fnval=16&fnver=0&fourk=0&try_look=0",
+            referer = "https://www.bilibili.com/video/${streamInfo.bvid}"
+        )
+        val data = requireData(playUrlResponse)
+        val audioCandidates = collectAudioTracks(data)
+        if (audioCandidates.isEmpty()) error("未找到可用音频地址")
+        val videoCandidates = collectVideoTracks(data)
+        if (videoCandidates.isEmpty()) error("未找到可用视频地址")
+
+        val audio = audioCandidates.firstOrNull { it.key == preferredQualityKey }
+            ?: audioCandidates.getOrNull(1)
+            ?: audioCandidates.first()
+        val video = videoCandidates.first()
+        val qualityLabel = "${video.qualityLabel} / ${toQualityOption(audio).label}"
+        BiliPlayableMediaSource(
+            audioUrl = audio.url,
+            videoUrl = video.videoUrl,
+            durationMillis = data.optLong("timelength"),
+            referer = "https://www.bilibili.com/video/${streamInfo.bvid}",
+            qualityLabel = qualityLabel
+        ).also { source ->
+            cachePlayableMediaSource(cacheKey, source)
+        }
+    }
+
     suspend fun getAudioQualityOptions(streamInfo: BiliStreamInfo): List<BiliAudioQualityOption> = withContext(Dispatchers.IO) {
         val cid = streamInfo.cid ?: resolveCid(streamInfo.bvid)
         val cacheKey = "${streamInfo.bvid}:$cid"
@@ -492,9 +575,20 @@ object BiliIntegration {
         options
     }
 
-    suspend fun warmPlayableSource(streamInfo: BiliStreamInfo?) = withContext(Dispatchers.IO) {
+    suspend fun warmPlayableSource(
+        streamInfo: BiliStreamInfo?,
+        preferredQualityKey: String? = null
+    ) = withContext(Dispatchers.IO) {
         if (streamInfo == null) return@withContext
-        runCatching { resolvePlayableSource(streamInfo) }
+        runCatching { resolvePlayableSource(streamInfo, preferredQualityKey = preferredQualityKey) }
+    }
+
+    suspend fun warmPlayableMediaSource(
+        streamInfo: BiliStreamInfo?,
+        preferredQualityKey: String? = null
+    ) = withContext(Dispatchers.IO) {
+        if (streamInfo == null) return@withContext
+        runCatching { resolvePlayableMediaSource(streamInfo, preferredQualityKey = preferredQualityKey) }
     }
 
     suspend fun getChapters(streamInfo: BiliStreamInfo): List<BiliChapter> = withContext(Dispatchers.IO) {
@@ -513,6 +607,51 @@ object BiliIntegration {
         chapters
     }
 
+    suspend fun getComments(
+        streamInfo: BiliStreamInfo,
+        page: Int = 1,
+        pageSize: Int = 20
+    ): BiliCommentPage = withContext(Dispatchers.IO) {
+        val aid = streamInfo.aid ?: resolveAid(streamInfo.bvid)
+        val response = getJson(
+            url = "https://api.bilibili.com/x/v2/reply?type=1&oid=$aid&sort=1&ps=$pageSize&pn=$page&nohot=1",
+            referer = "https://www.bilibili.com/video/${streamInfo.bvid}"
+        )
+        val data = requireData(response)
+        val pageJson = data.optJSONObject("page")
+        val totalCount = pageJson?.optInt("count")?.coerceAtLeast(0) ?: 0
+        val comments = parseCommentArray(data.optJSONArray("replies"))
+        BiliCommentPage(
+            comments = comments,
+            page = page,
+            totalCount = totalCount,
+            hasMore = (page * pageSize) < totalCount
+        )
+    }
+
+    suspend fun getCommentReplies(
+        streamInfo: BiliStreamInfo,
+        rootId: Long,
+        page: Int = 1,
+        pageSize: Int = 20
+    ): BiliCommentPage = withContext(Dispatchers.IO) {
+        val aid = streamInfo.aid ?: resolveAid(streamInfo.bvid)
+        val response = getJson(
+            url = "https://api.bilibili.com/x/v2/reply/reply?type=1&oid=$aid&root=$rootId&pn=$page&ps=$pageSize",
+            referer = "https://www.bilibili.com/video/${streamInfo.bvid}"
+        )
+        val data = requireData(response)
+        val pageJson = data.optJSONObject("page")
+        val totalCount = pageJson?.optInt("count")?.coerceAtLeast(0) ?: 0
+        val replies = parseCommentArray(data.optJSONArray("replies"))
+        BiliCommentPage(
+            comments = replies,
+            page = page,
+            totalCount = totalCount,
+            hasMore = (page * pageSize) < totalCount
+        )
+    }
+
     fun invalidatePlayableCaches(streamInfo: BiliStreamInfo?) {
         val bvid = streamInfo?.bvid?.takeIf { it.isNotBlank() } ?: return
         synchronized(playableSourceLock) {
@@ -529,6 +668,10 @@ object BiliIntegration {
             .filter { it.startsWith("$bvid:") }
             .toList()
             .forEach(playableOptionsCache::remove)
+        playableMediaSourceCache.keys
+            .filter { it.startsWith("$bvid:") }
+            .toList()
+            .forEach(playableMediaSourceCache::remove)
         chapterCache.keys
             .filter { it.startsWith("$bvid:") }
             .toList()
@@ -757,6 +900,46 @@ object BiliIntegration {
         }
     }
 
+    private fun formatUnixTime(seconds: Long): String {
+        return runCatching {
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date(seconds * 1000L))
+        }.getOrDefault("")
+    }
+
+    private fun parseCommentArray(array: JSONArray?): List<BiliComment> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                parseComment(array.optJSONObject(index))?.let(::add)
+            }
+        }
+    }
+
+    private fun parseComment(json: JSONObject?): BiliComment? {
+        if (json == null) return null
+        val member = json.optJSONObject("member")
+        val content = json.optJSONObject("content")
+        val message = content?.optString("message").orEmpty().trim()
+        if (message.isBlank()) return null
+        val rootId = json.optLong("root").takeIf { it > 0L } ?: json.optLong("rpid")
+        return BiliComment(
+            id = json.optLong("rpid"),
+            rootId = rootId,
+            authorName = member?.optString("uname").orEmpty().ifBlank { "B站用户" },
+            authorAvatarUrl = normalizeCover(member?.optString("avatar").orEmpty()),
+            message = message,
+            likeCount = json.optInt("like").coerceAtLeast(0),
+            replyCount = json.optInt("rcount").coerceAtLeast(0),
+            publishTimeText = member?.optString("stime_desc").orEmpty().ifBlank {
+                json.optLong("ctime")
+                    .takeIf { it > 0L }
+                    ?.let(::formatUnixTime)
+                    ?: ""
+            }
+        )
+    }
+
     private fun extractPlaylistCover(folder: JSONObject): String? {
         val directCandidates = listOf(
             folder.optString("cover"),
@@ -846,6 +1029,17 @@ object BiliIntegration {
         )
     }
 
+    private fun cachePlayableMediaSource(key: String, source: BiliPlayableMediaSource) {
+        if (playableMediaSourceCache.size >= 32) {
+            val firstKey = playableMediaSourceCache.entries.firstOrNull()?.key
+            if (firstKey != null) playableMediaSourceCache.remove(firstKey)
+        }
+        playableMediaSourceCache[key] = CachedPlayableMediaEntry(
+            source = source,
+            cachedAtMillis = System.currentTimeMillis()
+        )
+    }
+
     private fun cachePlayableOptions(key: String, options: List<BiliAudioQualityOption>) {
         if (playableOptionsCache.size >= 64) {
             val firstKey = playableOptionsCache.entries.firstOrNull()?.key
@@ -914,6 +1108,32 @@ object BiliIntegration {
             },
             bandwidth = audio.bandwidth
         )
+    }
+
+    private fun collectVideoTracks(data: JSONObject): List<BiliVideoSource> {
+        val videos = mutableListOf<BiliVideoSource>()
+        val dashVideos = data.optJSONObject("dash")?.optJSONArray("video") ?: return emptyList()
+        for (index in 0 until dashVideos.length()) {
+            val item = dashVideos.optJSONObject(index) ?: continue
+            val videoUrl = item.optString("baseUrl").ifBlank { item.optString("base_url") }
+            if (videoUrl.isBlank()) continue
+            videos += BiliVideoSource(
+                videoUrl = videoUrl,
+                width = item.optInt("width"),
+                height = item.optInt("height"),
+                bandwidth = item.optInt("bandwidth"),
+                qualityLabel = buildString {
+                    val width = item.optInt("width")
+                    val height = item.optInt("height")
+                    if (width > 0 && height > 0) {
+                        append("${width}x$height")
+                    } else {
+                        append("视频")
+                    }
+                }
+            )
+        }
+        return videos.sortedByDescending { it.bandwidth }
     }
 
     private fun parseChapters(viewPoints: JSONArray): List<BiliChapter> {

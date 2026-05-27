@@ -14,9 +14,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,6 +49,7 @@ fun SettingsPage(
     allowAudioMixing: Boolean,
     keepPlayerScreenOn: Boolean,
     playerArtworkStyle: PlayerArtworkStyle,
+    playerBackgroundStyle: PlayerBackgroundStyle,
     onBack: () -> Unit,
     onToggleAudioMixing: (Boolean) -> Unit,
     onToggleKeepPlayerScreenOn: (Boolean) -> Unit,
@@ -106,7 +107,7 @@ fun SettingsPage(
                 SettingsEntryBoardRow(
                     darkTheme = darkTheme,
                     title = "播放器样式",
-                    subtitle = playerArtworkStyle.label,
+                    subtitle = "${playerArtworkStyle.label} · ${playerBackgroundStyle.label}",
                     onClick = onOpenPlayerArtworkStyle
                 )
                 BoardDivider(darkTheme = darkTheme)
@@ -182,7 +183,7 @@ private fun SettingsEntryBoardRow(
             Text(text = subtitle, color = if (darkTheme) Zinc400 else Zinc500)
         }
         Icon(
-            imageVector = Icons.Default.NavigateNext,
+            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
             contentDescription = null,
             tint = if (darkTheme) Zinc400 else Zinc500
         )
@@ -226,8 +227,10 @@ private fun SettingsToggleCard(
 fun PlaybackSettingsPage(
     darkTheme: Boolean,
     playerArtworkStyle: PlayerArtworkStyle,
+    playerBackgroundStyle: PlayerBackgroundStyle,
     onBack: () -> Unit,
-    onArtworkStyleChange: (PlayerArtworkStyle) -> Unit
+    onArtworkStyleChange: (PlayerArtworkStyle) -> Unit,
+    onBackgroundStyleChange: (PlayerBackgroundStyle) -> Unit
 ) {
     GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
         Column(
@@ -238,6 +241,12 @@ fun PlaybackSettingsPage(
         ) {
             TopSettingsHeader(title = "播放器样式", darkTheme = darkTheme, onBack = onBack)
             Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "封面样式",
+                color = if (darkTheme) Zinc400 else Zinc500,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             PlayerArtworkStyle.entries.forEach { style ->
                 val selected = playerArtworkStyle == style
                 Row(
@@ -246,6 +255,44 @@ fun PlaybackSettingsPage(
                         .clip(RoundedCornerShape(18.dp))
                         .background(if (darkTheme) Zinc800 else Color.White)
                         .clickable { onArtworkStyleChange(style) }
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = style.label,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = style.description,
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                    }
+                    Text(
+                        text = if (selected) "当前" else "",
+                        color = if (darkTheme) Emerald400 else Pink500,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "背景方案",
+                color = if (darkTheme) Zinc400 else Zinc500,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            PlayerBackgroundStyle.entries.forEach { style ->
+                val selected = playerBackgroundStyle == style
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (darkTheme) Zinc800 else Color.White)
+                        .clickable { onBackgroundStyleChange(style) }
                         .padding(horizontal = 16.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -497,7 +544,7 @@ private fun TopSettingsHeader(
     ) {
         IconButton(onClick = onBack) {
             Icon(
-                imageVector = Icons.Default.ArrowBack,
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "返回",
                 tint = if (darkTheme) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface
             )
@@ -536,7 +583,7 @@ private fun SettingsEntryCard(
             )
         }
         Icon(
-            imageVector = Icons.Default.NavigateNext,
+            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
             contentDescription = null,
             tint = if (darkTheme) Zinc400 else Zinc500
         )

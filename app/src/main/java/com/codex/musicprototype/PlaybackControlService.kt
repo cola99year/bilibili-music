@@ -57,6 +57,13 @@ class PlaybackControlService : Service() {
                 override fun onSkipToPrevious() {
                     dispatchControlCommand(PlaybackControlCommand.PREVIOUS)
                 }
+
+                override fun onSeekTo(pos: Long) {
+                    dispatchControlCommand(
+                        command = PlaybackControlCommand.SEEK_TO,
+                        positionMs = pos.coerceAtLeast(0L)
+                    )
+                }
             })
         }
     }
@@ -125,9 +132,10 @@ class PlaybackControlService : Service() {
                     .setActions(
                         PlaybackStateCompat.ACTION_PLAY or
                             PlaybackStateCompat.ACTION_PAUSE or
-                            PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
                             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+                            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                            PlaybackStateCompat.ACTION_SEEK_TO
                     )
                     .setState(
                         if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
@@ -235,8 +243,8 @@ class PlaybackControlService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
     }
 
-    private fun dispatchControlCommand(command: PlaybackControlCommand) {
-        PlaybackControlBridge.dispatch(command)
+    private fun dispatchControlCommand(command: PlaybackControlCommand, positionMs: Long? = null) {
+        PlaybackControlBridge.dispatch(command, positionMs)
     }
 
     override fun onDestroy() {

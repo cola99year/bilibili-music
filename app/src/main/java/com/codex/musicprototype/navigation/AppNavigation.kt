@@ -20,6 +20,10 @@ sealed class RootScreen(val route: String) {
     data object Player : RootScreen("player/{id}?nonce={nonce}") {
         fun create(id: Int, nonce: Int) = "player/$id?nonce=$nonce"
     }
+
+    data object PlayerComments : RootScreen("player/{id}/comments") {
+        fun create(id: Int) = "player/$id/comments"
+    }
 }
 
 data class NavTab(
