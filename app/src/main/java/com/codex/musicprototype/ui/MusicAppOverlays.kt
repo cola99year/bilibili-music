@@ -1,18 +1,41 @@
 package com.codex.musicprototype
 
 import androidx.media3.common.Player
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 
 /**
@@ -111,54 +134,219 @@ internal fun MusicAppTransitionUnderlay(
             RootScreen.PlayerComments.route -> {
                 val playerSong = underlay.playerSong ?: activePlayerSong
                 if (playerSong != null) {
-                    PlayerPage(
-                        song = playerSong,
-                        progress = underlay.playerProgress,
-                        isPlaying = false,
-                        isFavorite = isSongCollected(playerSong),
-                        playbackMode = PlaybackMode.SEQUENCE,
-                        playerContentMode = underlay.playerContentMode,
-                        artworkStyle = playerArtworkStyle,
-                        backgroundStyle = playerBackgroundStyle,
-                        artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
-                        darkTheme = darkTheme,
-                        videoPlayer = if (
-                            underlay.playerContentMode == PlayerContentMode.VIDEO &&
-                            isVideoPlayerPrepared
-                        ) {
-                            videoPlayer
-                        } else {
-                            null
-                        },
-                        isVideoAvailable = underlay.playerContentMode == PlayerContentMode.VIDEO &&
-                            isVideoPlayerPrepared,
-                        isVideoFullscreen = false,
-                        onBack = {},
-                        chapters = emptyList(),
-                        chaptersLoading = false,
-                        currentAudioQualityLabel = null,
-                        audioQualityOptions = emptyList(),
-                        audioQualityOptionsLoading = false,
-                        playQueue = listOf(playerSong),
-                        onTogglePlayerContentMode = {},
-                        onToggleVideoFullscreen = {},
-                        onSelectChapter = {},
-                        onSelectQueueSong = {},
-                        onOpenComments = {},
-                        onOpenAudioQualitySheet = {},
-                        onDismissAudioQualitySheet = {},
-                        onSelectAudioQuality = {},
-                        onToggleFavorite = {},
-                        onProgressChange = {},
-                        onPlayPause = {},
-                        onPrev = {},
-                        onNext = {},
-                        onTogglePlaybackMode = {}
-                    )
+                    if (underlay.route == RootScreen.PlayerComments.route) {
+                        PlayerCommentsTransitionBackdrop(
+                            song = playerSong,
+                            progress = underlay.playerProgress,
+                            playerContentMode = underlay.playerContentMode,
+                            backgroundStyle = playerBackgroundStyle,
+                            darkTheme = darkTheme
+                        )
+                    } else {
+                        PlayerPage(
+                            song = playerSong,
+                            progress = underlay.playerProgress,
+                            isPlaying = false,
+                            isFavorite = isSongCollected(playerSong),
+                            playbackMode = PlaybackMode.SEQUENCE,
+                            playerContentMode = underlay.playerContentMode,
+                            artworkStyle = playerArtworkStyle,
+                            backgroundStyle = playerBackgroundStyle,
+                            artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                            darkTheme = darkTheme,
+                            videoPlayer = if (
+                                underlay.playerContentMode == PlayerContentMode.VIDEO &&
+                                isVideoPlayerPrepared
+                            ) {
+                                videoPlayer
+                            } else {
+                                null
+                            },
+                            isVideoAvailable = underlay.playerContentMode == PlayerContentMode.VIDEO &&
+                                isVideoPlayerPrepared,
+                            isVideoFullscreen = false,
+                            onBack = {},
+                            chapters = emptyList(),
+                            chaptersLoading = false,
+                            currentAudioQualityLabel = null,
+                            audioQualityOptions = emptyList(),
+                            audioQualityOptionsLoading = false,
+                            playQueue = listOf(playerSong),
+                            onTogglePlayerContentMode = {},
+                            onToggleVideoFullscreen = {},
+                            onSelectChapter = {},
+                            onSelectQueueSong = {},
+                            onOpenComments = {},
+                            onOpenAudioQualitySheet = {},
+                            onDismissAudioQualitySheet = {},
+                            onSelectAudioQuality = {},
+                            onToggleFavorite = {},
+                            onProgressChange = {},
+                            onPlayPause = {},
+                            onPrev = {},
+                            onNext = {},
+                            onTogglePlaybackMode = {}
+                        )
+                    }
                 }
             }
 
             else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun PlayerCommentsTransitionBackdrop(
+    song: Song,
+    progress: Float,
+    playerContentMode: PlayerContentMode,
+    backgroundStyle: PlayerBackgroundStyle,
+    darkTheme: Boolean
+) {
+    val palette = remember(song.coverUrl, darkTheme) {
+        ArtworkPaletteProvider.cachedPlayerPalette(song.coverUrl, darkTheme)
+            ?: PlayerArtworkPalette.fallback(darkTheme)
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (backgroundStyle) {
+            PlayerBackgroundStyle.DYNAMIC_PALETTE -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    palette.backgroundTop,
+                                    palette.backgroundMid,
+                                    palette.backgroundBottom
+                                )
+                            )
+                        )
+                )
+            }
+
+            PlayerBackgroundStyle.BLURRED_COVER -> {
+                SongArtwork(
+                    coverUrl = song.coverUrl,
+                    darkTheme = darkTheme,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(38.dp),
+                    shape = RoundedCornerShape(0.dp),
+                    iconSize = 140.dp
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = if (darkTheme) 0.20f else 0.10f),
+                                    palette.backgroundMid.copy(alpha = if (darkTheme) 0.64f else 0.40f),
+                                    palette.backgroundBottom.copy(alpha = if (darkTheme) 0.84f else 0.56f)
+                                )
+                            )
+                        )
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            palette.glow.copy(alpha = if (darkTheme) 0.42f else 0.30f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 26.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .height(if (playerContentMode == PlayerContentMode.VIDEO) 238.dp else 316.dp)
+                .clip(RoundedCornerShape(if (playerContentMode == PlayerContentMode.VIDEO) 24.dp else 34.dp))
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (playerContentMode == PlayerContentMode.VIDEO) {
+                            listOf(
+                                Color.Black.copy(alpha = 0.10f),
+                                Color.Black.copy(alpha = 0.22f),
+                                Color.Black.copy(alpha = 0.36f)
+                            )
+                        } else {
+                            listOf(
+                                Color.White.copy(alpha = if (darkTheme) 0.05f else 0.18f),
+                                Color.Black.copy(alpha = if (darkTheme) 0.10f else 0.04f)
+                            )
+                        }
+                    )
+                )
+        ) {
+            SongArtwork(
+                coverUrl = song.coverUrl,
+                darkTheme = darkTheme,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = if (playerContentMode == PlayerContentMode.VIDEO) 0.30f else 1f
+                    },
+                shape = RoundedCornerShape(if (playerContentMode == PlayerContentMode.VIDEO) 24.dp else 34.dp),
+                iconSize = 128.dp
+            )
+            if (playerContentMode == PlayerContentMode.VIDEO) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.18f),
+                                    Color.Black.copy(alpha = 0.34f)
+                                )
+                            )
+                        )
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp, vertical = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = song.title,
+                color = palette.primaryContent,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = song.artist,
+                color = palette.secondaryContent,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                    .height(2.dp)
+                    .background(palette.primaryContent, RoundedCornerShape(999.dp))
+            )
         }
     }
 }
