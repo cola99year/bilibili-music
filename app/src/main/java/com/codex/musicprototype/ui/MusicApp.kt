@@ -802,8 +802,13 @@ fun MusicApp(
         )
         else -> TransitionUnderlay(route = currentRoute)
     }
-    val transitionUnderlayVisible = transitionUnderlay != null &&
-        (currentRoute.isSettingsDestination() || currentRoute.isPlayerDestination())
+    val transitionUnderlayVisible = transitionUnderlay != null && when {
+        currentRoute.isSettingsDestination() -> true
+        currentRoute == RootScreen.PlayerComments.route -> true
+        currentRoute == RootScreen.Player.route ->
+            transitionUnderlay?.route != RootScreen.Player.route
+        else -> false
+    }
     val navHostBackgroundColor = if (currentRoute.isPlaylistDestination()) {
         if (darkTheme) Zinc950 else Color.White
     } else {
