@@ -55,9 +55,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -92,6 +95,7 @@ fun MusicApp(
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val preferences = remember { context.getSharedPreferences("bili_session_cache", Context.MODE_PRIVATE) }
     var playlistCoverCache by remember {
         mutableStateOf(
@@ -205,6 +209,7 @@ fun MusicApp(
     var syncFavoritesConfirmVisible by remember { mutableStateOf(false) }
     var clearCacheConfirmVisible by remember { mutableStateOf(false) }
     var appUpdateState by remember { mutableStateOf(AppUpdateUiState()) }
+    var isAppInForeground by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     var isResolvedPlayerPrepared by remember { mutableStateOf(false) }
     var shouldResumeAfterFocusLoss by remember { mutableStateOf(false) }
@@ -651,6 +656,22 @@ fun MusicApp(
         packageInfo.versionName.orEmpty()
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val lifecycle = lifecycleOwner.lifecycle
+        isAppInForeground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START,
+                Lifecycle.Event.ON_RESUME -> isAppInForeground = true
+
+                Lifecycle.Event.ON_STOP -> isAppInForeground = false
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
     fun dismissAppUpdateDialog() {
         if (appUpdateState.availableUpdate?.forceUpdate == true) return
         appUpdateState = appUpdateState.copy(dialogVisible = false)
@@ -767,7 +788,8 @@ fun MusicApp(
         currentRoute.isPlayerDestination() -> TransitionUnderlay(
             route = currentRoute,
             playerSong = activePlayerSong,
-            playerContentMode = playerContentMode
+            playerContentMode = playerContentMode,
+            playerProgress = progress
         )
         currentRoute == RootScreen.Search.route -> TransitionUnderlay(
             route = currentRoute,
@@ -912,8 +934,15 @@ fun MusicApp(
         }
     }
 
-    LaunchedEffect(activePlayerSong?.stableKey, isPlaying, miniPlayerVisible, isPlayerRoute) {
-        if (activePlayerSong == null || !isPlaying || (!miniPlayerVisible && !isPlayerRoute)) return@LaunchedEffect
+    LaunchedEffect(activePlayerSong?.stableKey, isPlaying, miniPlayerVisible, isPlayerRoute, isAppInForeground) {
+        if (
+            activePlayerSong == null ||
+            !isPlaying ||
+            !isAppInForeground ||
+            (!miniPlayerVisible && !isPlayerRoute)
+        ) {
+            return@LaunchedEffect
+        }
         var lastFrameNanos = 0L
         while (isActive) {
             withFrameNanos { frameNanos ->
@@ -1159,6 +1188,7 @@ fun MusicApp(
         isResolvedPlayerPrepared = false
         currentSongId = song.id
         currentSongSnapshot = song
+        resumePositionMs = null
         progress = 0f
         isPlaying = true
         playbackState = PlaybackUiState()
@@ -1344,6 +1374,12 @@ fun MusicApp(
         desiredPlayerContentMode: PlayerContentMode = PlayerContentMode.ARTWORK
     ) {
         playbackRequestToken += 1
+        runCatching {
+            mediaPlayer.setOnPreparedListener(null)
+            mediaPlayer.setOnCompletionListener(null)
+            mediaPlayer.setOnErrorListener(null)
+            mediaPlayer.reset()
+        }
         playerContentMode = desiredPlayerContentMode
         if (!preservePreparedVideoState) {
             clearVideoPlaybackState(resetFullscreen = false)
@@ -1505,6 +1541,9 @@ fun MusicApp(
             resumePositionMs = null
         }
         currentSongSnapshot = song
+        if (resumePositionMs == null) {
+            progress = 0f
+        }
         queuedPrioritySongs.indexOfFirst { it.isSameMedia(song) }
             .takeIf { it >= 0 }
             ?.let { priorityIndex ->
@@ -1553,7 +1592,6 @@ fun MusicApp(
                 }
             }
         }
-        requestPlaybackSessionSync()
         if (song.streamInfo != null) {
             startResolvedPlayback(
                 song,
@@ -2531,8 +2569,23 @@ fun MusicApp(
     }
 
     LaunchedEffect(mediaPlayer, videoPlayer, currentSongId, isPlaying, isPlayerRoute, playerContentMode) {
-        while (true) {
-            delay(if (isPlayerRoute) 350 else 900)
+        while (isActive) {
+            delay(
+                when {
+                    !isAppInForeground -> 2400
+                    isPlayerRoute -> 350
+                    else -> 900
+                }
+            )
+            if (!isAppInForeground && !isPlaying) continue
+            if (
+                currentSongSnapshot?.streamInfo != null &&
+                playbackState.isBuffering &&
+                !isResolvedPlayerPrepared
+            ) {
+                isPlaying = false
+                continue
+            }
             if (playerContentMode == PlayerContentMode.VIDEO && isResolvedPlayerPrepared) {
                 val duration = mediaPlayer.duration.takeIf { it > 0 } ?: continue
                 progress = (mediaPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
@@ -2748,10 +2801,13 @@ fun MusicApp(
                     loginState = loginState,
                     showLoginStatus = showLoginStatus,
                     searchState = searchState,
+                    searchHistory = searchHistory,
                     activePlayerSong = activePlayerSong,
                     playerArtworkStyle = playerArtworkStyle,
                     playerBackgroundStyle = playerBackgroundStyle,
                     miniPlayerArtworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                    videoPlayer = videoPlayer,
+                    isVideoPlayerPrepared = isVideoPlayerPrepared,
                     underlayBottomContentPadding = underlayBottomContentPadding,
                     isSongCollected = ::isSongCollected
                 )

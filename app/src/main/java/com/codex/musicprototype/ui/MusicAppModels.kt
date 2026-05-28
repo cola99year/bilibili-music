@@ -5,7 +5,8 @@ internal data class TransitionUnderlay(
     val playlistId: Int? = null,
     val scrollSnapshot: ListScrollSnapshot = ListScrollSnapshot(),
     val playerSong: Song? = null,
-    val playerContentMode: PlayerContentMode = PlayerContentMode.ARTWORK
+    val playerContentMode: PlayerContentMode = PlayerContentMode.ARTWORK,
+    val playerProgress: Float = 0f
 )
 
 internal enum class BatchPlaylistAction {

@@ -1,5 +1,6 @@
 package com.codex.musicprototype
 
+import androidx.media3.common.Player
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,10 +28,13 @@ internal fun MusicAppTransitionUnderlay(
     loginState: LoginUiState,
     showLoginStatus: Boolean,
     searchState: SearchUiState,
+    searchHistory: List<String>,
     activePlayerSong: Song?,
     playerArtworkStyle: PlayerArtworkStyle,
     playerBackgroundStyle: PlayerBackgroundStyle,
     miniPlayerArtworkRotationDegrees: Float,
+    videoPlayer: Player?,
+    isVideoPlayerPrepared: Boolean,
     underlayBottomContentPadding: Dp,
     isSongCollected: (Song) -> Boolean
 ) {
@@ -66,7 +70,7 @@ internal fun MusicAppTransitionUnderlay(
                 darkTheme = darkTheme,
                 bottomContentPadding = underlayBottomContentPadding,
                 initialScrollSnapshot = underlay.scrollSnapshot,
-                searchHistory = emptyList(),
+                searchHistory = searchHistory,
                 onKeywordChange = {},
                 onSearch = {},
                 onLoadMore = {},
@@ -109,17 +113,25 @@ internal fun MusicAppTransitionUnderlay(
                 if (playerSong != null) {
                     PlayerPage(
                         song = playerSong,
-                        progress = 0f,
+                        progress = underlay.playerProgress,
                         isPlaying = false,
                         isFavorite = isSongCollected(playerSong),
                         playbackMode = PlaybackMode.SEQUENCE,
-                        playerContentMode = PlayerContentMode.ARTWORK,
+                        playerContentMode = underlay.playerContentMode,
                         artworkStyle = playerArtworkStyle,
                         backgroundStyle = playerBackgroundStyle,
                         artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
                         darkTheme = darkTheme,
-                        videoPlayer = null,
-                        isVideoAvailable = false,
+                        videoPlayer = if (
+                            underlay.playerContentMode == PlayerContentMode.VIDEO &&
+                            isVideoPlayerPrepared
+                        ) {
+                            videoPlayer
+                        } else {
+                            null
+                        },
+                        isVideoAvailable = underlay.playerContentMode == PlayerContentMode.VIDEO &&
+                            isVideoPlayerPrepared,
                         isVideoFullscreen = false,
                         onBack = {},
                         chapters = emptyList(),

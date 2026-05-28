@@ -500,8 +500,10 @@ object BiliIntegration {
             val candidates = collectAudioTracks(data)
             if (candidates.isEmpty()) error("未找到可用音频地址")
             cachePlayableOptions("${streamInfo.bvid}:$cid", candidates.map(::toQualityOption))
-            val audio = candidates.firstOrNull { it.key == preferredQualityKey }
-                ?: candidates.getOrNull(1)
+            val audio = selectPreferredAudioTrack(
+                candidates = candidates,
+                preferredQualityKey = preferredQualityKey
+            )
                 ?: candidates.firstOrNull()
                 ?: error("未找到可用音频地址")
             val qualityLabel = toQualityOption(audio).label
@@ -546,9 +548,10 @@ object BiliIntegration {
         val videoCandidates = collectVideoTracks(data)
         if (videoCandidates.isEmpty()) error("未找到可用视频地址")
 
-        val audio = audioCandidates.firstOrNull { it.key == preferredQualityKey }
-            ?: audioCandidates.getOrNull(1)
-            ?: audioCandidates.first()
+        val audio = selectPreferredAudioTrack(
+            candidates = audioCandidates,
+            preferredQualityKey = preferredQualityKey
+        ) ?: audioCandidates.first()
         val video = videoCandidates.first()
         val qualityLabel = "${video.qualityLabel} / ${toQualityOption(audio).label}"
         BiliPlayableMediaSource(
@@ -1054,6 +1057,15 @@ object BiliIntegration {
             if (firstKey != null) chapterCache.remove(firstKey)
         }
         chapterCache[key] = chapters
+    }
+
+    private fun selectPreferredAudioTrack(
+        candidates: List<SelectedAudio>,
+        preferredQualityKey: String?
+    ): SelectedAudio? {
+        if (candidates.isEmpty()) return null
+        return candidates.firstOrNull { it.key == preferredQualityKey }
+            ?: candidates.firstOrNull()
     }
 
     private data class SelectedAudio(
