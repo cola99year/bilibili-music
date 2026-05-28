@@ -551,7 +551,7 @@ internal fun MusicAppNavigationHost(
                 } else {
                     null
                 },
-                isVideoAvailable = song.streamInfo != null && !suppressActivePlayerVideoUi,
+                isVideoAvailable = song.streamInfo != null,
                 isVideoFullscreen = isVideoFullscreen,
                 onBack = { onPlayerBack(song) },
                 chapters = currentChapters,

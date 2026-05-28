@@ -758,7 +758,7 @@ private fun VideoContentPanel(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .graphicsLayer {
-                        alpha = if (isVideoAvailable && player != null) 0.26f else 0.9f
+                        alpha = if (isVideoAvailable) 0.26f else 0.9f
                     }
             )
             if (!isVideoFullscreen && player != null && isVideoAvailable) {
