@@ -2800,6 +2800,7 @@ fun MusicApp(
                 MusicAppTransitionUnderlay(
                     transitionUnderlayVisible = transitionUnderlayVisible,
                     transitionUnderlay = transitionUnderlay,
+                    isPlayerCommentsTransition = currentRoute == RootScreen.PlayerComments.route,
                     darkTheme = darkTheme,
                     playlists = playlists,
                     hiddenPlaylistIds = hiddenPlaylistIds,

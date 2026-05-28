@@ -45,6 +45,7 @@ import androidx.navigation.NavHostController
 internal fun MusicAppTransitionUnderlay(
     transitionUnderlayVisible: Boolean,
     transitionUnderlay: TransitionUnderlay?,
+    isPlayerCommentsTransition: Boolean,
     darkTheme: Boolean,
     playlists: List<Playlist>,
     hiddenPlaylistIds: List<Int>,
@@ -134,7 +135,7 @@ internal fun MusicAppTransitionUnderlay(
             RootScreen.PlayerComments.route -> {
                 val playerSong = underlay.playerSong ?: activePlayerSong
                 if (playerSong != null) {
-                    if (underlay.route == RootScreen.PlayerComments.route) {
+                    if (isPlayerCommentsTransition) {
                         PlayerCommentsTransitionBackdrop(
                             song = playerSong,
                             progress = underlay.playerProgress,

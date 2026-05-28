@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -532,49 +533,50 @@ internal fun MusicAppNavigationHost(
             LaunchedEffect(song.id) {
                 onPlayerSongActivated(song)
             }
-            PlayerPage(
-                song = song,
-                progress = progress,
-                isPlaying = isPlaying,
-                isFavorite = isSongCollected(song),
-                playbackMode = playbackMode,
-                playerContentMode = playerContentMode,
-                artworkStyle = playerArtworkStyle,
-                backgroundStyle = playerBackgroundStyle,
-                artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
-                darkTheme = darkTheme,
-                videoPlayer = if (
-                    playerContentMode == PlayerContentMode.VIDEO &&
-                    !suppressActivePlayerVideoUi
-                ) {
-                    videoPlayer
-                } else {
-                    null
-                },
-                isVideoAvailable = song.streamInfo != null,
-                isVideoFullscreen = isVideoFullscreen,
-                onBack = { onPlayerBack(song) },
-                chapters = currentChapters,
-                chaptersLoading = chaptersLoading,
-                currentAudioQualityLabel = currentAudioQualityLabel,
-                audioQualityOptions = audioQualityOptions,
-                audioQualityOptionsLoading = audioQualityOptionsLoading,
-                playQueue = displayPlayQueue,
-                onTogglePlayerContentMode = { onPlayerToggleContentMode(song) },
-                onToggleVideoFullscreen = onPlayerToggleVideoFullscreen,
-                onSelectChapter = { chapter -> onPlayerSelectChapter(song, chapter) },
-                onSelectQueueSong = onPlayerSelectQueueSong,
-                onOpenComments = { onOpenPlayerComments(song) },
-                onOpenAudioQualitySheet = { onOpenAudioQualitySheet(song) },
-                onDismissAudioQualitySheet = onDismissAudioQualitySheet,
-                onSelectAudioQuality = { option -> onSelectAudioQuality(song, option) },
-                onToggleFavorite = { onPlayerToggleFavorite(song) },
-                onProgressChange = { value -> onPlayerProgressChange(song, value) },
-                onPlayPause = { onPlayerPlayPause(song) },
-                onPrev = { onPlayerPrev(song) },
-                onNext = { onPlayerNext(song) },
-                onTogglePlaybackMode = onPlayerTogglePlaybackMode
-            )
+            if (suppressActivePlayerVideoUi) {
+                Box(modifier = Modifier.fillMaxSize())
+            } else {
+                PlayerPage(
+                    song = song,
+                    progress = progress,
+                    isPlaying = isPlaying,
+                    isFavorite = isSongCollected(song),
+                    playbackMode = playbackMode,
+                    playerContentMode = playerContentMode,
+                    artworkStyle = playerArtworkStyle,
+                    backgroundStyle = playerBackgroundStyle,
+                    artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                    darkTheme = darkTheme,
+                    videoPlayer = if (playerContentMode == PlayerContentMode.VIDEO) {
+                        videoPlayer
+                    } else {
+                        null
+                    },
+                    isVideoAvailable = song.streamInfo != null,
+                    isVideoFullscreen = isVideoFullscreen,
+                    onBack = { onPlayerBack(song) },
+                    chapters = currentChapters,
+                    chaptersLoading = chaptersLoading,
+                    currentAudioQualityLabel = currentAudioQualityLabel,
+                    audioQualityOptions = audioQualityOptions,
+                    audioQualityOptionsLoading = audioQualityOptionsLoading,
+                    playQueue = displayPlayQueue,
+                    onTogglePlayerContentMode = { onPlayerToggleContentMode(song) },
+                    onToggleVideoFullscreen = onPlayerToggleVideoFullscreen,
+                    onSelectChapter = { chapter -> onPlayerSelectChapter(song, chapter) },
+                    onSelectQueueSong = onPlayerSelectQueueSong,
+                    onOpenComments = { onOpenPlayerComments(song) },
+                    onOpenAudioQualitySheet = { onOpenAudioQualitySheet(song) },
+                    onDismissAudioQualitySheet = onDismissAudioQualitySheet,
+                    onSelectAudioQuality = { option -> onSelectAudioQuality(song, option) },
+                    onToggleFavorite = { onPlayerToggleFavorite(song) },
+                    onProgressChange = { value -> onPlayerProgressChange(song, value) },
+                    onPlayPause = { onPlayerPlayPause(song) },
+                    onPrev = { onPlayerPrev(song) },
+                    onNext = { onPlayerNext(song) },
+                    onTogglePlaybackMode = onPlayerTogglePlaybackMode
+                )
+            }
         }
         composable(
             route = RootScreen.PlayerComments.route,
