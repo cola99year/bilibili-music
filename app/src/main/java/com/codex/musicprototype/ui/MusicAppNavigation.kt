@@ -63,6 +63,10 @@ internal fun MusicAppNavigationHost(
     keepPlayerScreenOn: Boolean,
     playerArtworkStyle: PlayerArtworkStyle,
     playerBackgroundStyle: PlayerBackgroundStyle,
+    appVersionLabel: String,
+    appUpdateStatus: String,
+    appUpdateActionLabel: String,
+    isCheckingAppUpdate: Boolean,
     onToggleAudioMixing: (Boolean) -> Unit,
     onToggleKeepPlayerScreenOn: (Boolean) -> Unit,
     onUpdatePlayerArtworkStyle: (PlayerArtworkStyle) -> Unit,
@@ -71,6 +75,7 @@ internal fun MusicAppNavigationHost(
     onOpenPlayerArtworkStyle: () -> Unit,
     onOpenHiddenPlaylists: () -> Unit,
     onOpenCacheSettings: () -> Unit,
+    onCheckAppUpdate: () -> Unit,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     onTogglePlaylistVisibility: (Int) -> Unit,
@@ -284,13 +289,18 @@ internal fun MusicAppNavigationHost(
                 keepPlayerScreenOn = keepPlayerScreenOn,
                 playerArtworkStyle = playerArtworkStyle,
                 playerBackgroundStyle = playerBackgroundStyle,
+                appVersionLabel = appVersionLabel,
+                appUpdateStatus = appUpdateStatus,
+                appUpdateActionLabel = appUpdateActionLabel,
+                isCheckingAppUpdate = isCheckingAppUpdate,
                 onBack = { navController.popBackStack() },
                 onToggleAudioMixing = onToggleAudioMixing,
                 onToggleKeepPlayerScreenOn = onToggleKeepPlayerScreenOn,
                 onOpenAppearance = onOpenAppearance,
                 onOpenPlayerArtworkStyle = onOpenPlayerArtworkStyle,
                 onOpenHiddenPlaylists = onOpenHiddenPlaylists,
-                onOpenCacheSettings = onOpenCacheSettings
+                onOpenCacheSettings = onOpenCacheSettings,
+                onCheckAppUpdate = onCheckAppUpdate
             )
         }
         composable(

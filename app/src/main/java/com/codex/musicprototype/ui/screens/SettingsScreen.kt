@@ -50,13 +50,18 @@ fun SettingsPage(
     keepPlayerScreenOn: Boolean,
     playerArtworkStyle: PlayerArtworkStyle,
     playerBackgroundStyle: PlayerBackgroundStyle,
+    appVersionLabel: String,
+    appUpdateStatus: String,
+    appUpdateActionLabel: String,
+    isCheckingAppUpdate: Boolean,
     onBack: () -> Unit,
     onToggleAudioMixing: (Boolean) -> Unit,
     onToggleKeepPlayerScreenOn: (Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenPlayerArtworkStyle: () -> Unit,
     onOpenHiddenPlaylists: () -> Unit,
-    onOpenCacheSettings: () -> Unit
+    onOpenCacheSettings: () -> Unit,
+    onCheckAppUpdate: () -> Unit
 ) {
     GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
         Column(
@@ -124,6 +129,21 @@ fun SettingsPage(
                     subtitle = "管理在我的页面隐藏的收藏夹",
                     onClick = onOpenHiddenPlaylists
                 )
+                BoardDivider(darkTheme = darkTheme)
+                SettingsEntryBoardRow(
+                    darkTheme = darkTheme,
+                    title = "应用更新",
+                    subtitle = buildString {
+                        append("当前版本 ")
+                        append(appVersionLabel)
+                        if (appUpdateStatus.isNotBlank()) {
+                            append(" · ")
+                            append(appUpdateStatus)
+                        }
+                    },
+                    actionLabel = if (isCheckingAppUpdate) "检查中" else appUpdateActionLabel,
+                    onClick = onCheckAppUpdate
+                )
             }
         }
     }
@@ -167,6 +187,7 @@ private fun SettingsEntryBoardRow(
     darkTheme: Boolean,
     title: String,
     subtitle: String,
+    actionLabel: String? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -182,11 +203,18 @@ private fun SettingsEntryBoardRow(
             Spacer(modifier = Modifier.height(2.dp))
             Text(text = subtitle, color = if (darkTheme) Zinc400 else Zinc500)
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
-            contentDescription = null,
-            tint = if (darkTheme) Zinc400 else Zinc500
-        )
+        if (actionLabel.isNullOrBlank()) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.NavigateNext,
+                contentDescription = null,
+                tint = if (darkTheme) Zinc400 else Zinc500
+            )
+        } else {
+            Text(
+                text = actionLabel,
+                color = if (darkTheme) Zinc400 else Zinc500
+            )
+        }
     }
 }
 

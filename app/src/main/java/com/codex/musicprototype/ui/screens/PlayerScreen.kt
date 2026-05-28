@@ -1,10 +1,9 @@
 package com.codex.musicprototype
 
+import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -93,6 +92,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
@@ -127,6 +127,7 @@ private val CollapseArrowIcon: ImageVector by lazy {
     }.build()
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerPage(
     song: Song,
@@ -417,10 +418,18 @@ fun PlayerPage(
                 }
             }
             Box(modifier = Modifier.fillMaxWidth()) {
+                val progressInteractionSource = remember { MutableInteractionSource() }
                 Slider(
                     value = progress.coerceIn(0f, 1f),
                     onValueChange = onProgressChange,
                     modifier = Modifier.fillMaxWidth(),
+                    interactionSource = progressInteractionSource,
+                    thumb = {
+                        MinimalSliderThumb(
+                            color = progressTrackColor,
+                            interactionSource = progressInteractionSource
+                        )
+                    },
                     colors = SliderDefaults.colors(
                         thumbColor = progressTrackColor,
                         activeTrackColor = progressTrackColor,
@@ -430,7 +439,7 @@ fun PlayerPage(
                 ChapterMarkersOverlay(
                     chapters = chapters,
                     durationSeconds = song.durationSeconds,
-                    accentColor = accentColor,
+                    markerColor = progressTrackColor.copy(alpha = 0.94f),
                     modifier = Modifier
                         .align(Alignment.Center)
                         .fillMaxWidth()
@@ -606,6 +615,8 @@ private fun PlayerTopSection(
     onTogglePlayerContentMode: () -> Unit,
     onToggleVideoFullscreen: () -> Unit
 ) {
+    val contentToggleInteractionSource = remember { MutableInteractionSource() }
+    val canToggleContentMode = isVideoAvailable || playerContentMode == PlayerContentMode.VIDEO
     var showVideoPanelActions by remember(song.stableKey, playerContentMode) {
         mutableStateOf(false)
     }
@@ -616,94 +627,94 @@ private fun PlayerTopSection(
         showVideoPanelActions = false
     }
 
-    Box(
-        modifier = if (playerContentMode == PlayerContentMode.VIDEO) {
-            modifier.clickable(onClick = onTogglePlayerContentMode)
-        } else {
-            modifier
-        }
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = if (compactWindow) Alignment.Start else Alignment.CenterHorizontally,
-            verticalArrangement = if (compactWindow) Arrangement.Top else Arrangement.Center
-        ) {
-            if (compactWindow) {
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                when (playerContentMode) {
-                    PlayerContentMode.ARTWORK -> Box(
-                        modifier = Modifier.clickable(onClick = onTogglePlayerContentMode),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        PlayerArtworkHero(
-                            song = song,
-                            darkTheme = darkTheme,
-                            artworkStyle = artworkStyle,
-                            artworkRotationDegrees = artworkRotationDegrees,
-                            coverSize = coverSize,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    }
+    val metadataBottomPadding = 10.dp
+    val metadataSpacing = 8.dp
+    val metadataReservedHeight = titleHeight + metadataSpacing + 28.dp + metadataBottomPadding
 
-                    PlayerContentMode.VIDEO -> VideoContentPanel(
+    Box(
+        modifier = modifier.clickable(
+            enabled = canToggleContentMode,
+            interactionSource = contentToggleInteractionSource,
+            indication = null,
+            onClick = onTogglePlayerContentMode
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(if (compactWindow) Alignment.TopCenter else Alignment.Center)
+                .padding(
+                    top = if (compactWindow) 12.dp else 0.dp,
+                    bottom = if (compactWindow) sectionSpacing else metadataReservedHeight
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            when (playerContentMode) {
+                PlayerContentMode.ARTWORK -> {
+                    PlayerArtworkHero(
                         song = song,
-                        player = videoPlayer,
                         darkTheme = darkTheme,
-                        isVideoAvailable = isVideoAvailable,
-                        isVideoFullscreen = isVideoFullscreen,
+                        artworkStyle = artworkStyle,
+                        artworkRotationDegrees = artworkRotationDegrees,
                         coverSize = coverSize,
-                        showFullscreenButton = showVideoPanelActions,
-                        onVideoFocus = { showVideoPanelActions = true },
-                        onToggleVideoFullscreen = onToggleVideoFullscreen
+                        modifier = Modifier.align(Alignment.Center)
                     )
                 }
+
+                PlayerContentMode.VIDEO -> VideoContentPanel(
+                    song = song,
+                    player = videoPlayer,
+                    darkTheme = darkTheme,
+                    isVideoAvailable = isVideoAvailable,
+                    isVideoFullscreen = isVideoFullscreen,
+                    coverSize = coverSize,
+                    showFullscreenButton = showVideoPanelActions,
+                    onVideoFocus = { showVideoPanelActions = true },
+                    onToggleVideoFullscreen = onToggleVideoFullscreen
+                )
             }
-            Spacer(modifier = Modifier.height(if (compactWindow) sectionSpacing else 24.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.Start
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomStart),
+            horizontalAlignment = Alignment.Start
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(titleHeight)
+                    .verticalScroll(titleScrollState),
+                contentAlignment = Alignment.CenterStart
             ) {
-                Box(
+                Text(
+                    text = song.title,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(titleHeight)
-                        .verticalScroll(titleScrollState),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        text = song.title,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 2.dp),
-                        fontSize = 16.sp,
-                        lineHeight = titleLineHeight,
-                        fontWeight = FontWeight.Medium,
-                        color = primaryContentColor,
-                        maxLines = Int.MAX_VALUE,
-                        overflow = TextOverflow.Clip,
-                        onTextLayout = { layoutResult ->
-                            onTitleOverflowChange(
-                                layoutResult.lineCount > 3 || layoutResult.hasVisualOverflow
-                            )
-                        }
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = song.artist,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = secondaryContentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                        .padding(bottom = 2.dp),
+                    fontSize = 16.sp,
+                    lineHeight = titleLineHeight,
+                    fontWeight = FontWeight.Medium,
+                    color = primaryContentColor,
+                    maxLines = Int.MAX_VALUE,
+                    overflow = TextOverflow.Clip,
+                    onTextLayout = { layoutResult ->
+                        onTitleOverflowChange(
+                            layoutResult.lineCount > 3 || layoutResult.hasVisualOverflow
+                        )
+                    }
                 )
-                Spacer(modifier = Modifier.height(10.dp))
             }
+            Spacer(modifier = Modifier.height(metadataSpacing))
+            Text(
+                text = song.artist,
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.titleMedium,
+                color = secondaryContentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(metadataBottomPadding))
         }
     }
 }
@@ -720,9 +731,7 @@ private fun VideoContentPanel(
     onVideoFocus: () -> Unit,
     onToggleVideoFullscreen: () -> Unit
 ) {
-    val panelShape = RoundedCornerShape(22.dp)
-    val panelWidth = (coverSize * 1.18f).coerceAtLeast(260.dp)
-    val panelHeight = (panelWidth * 9f / 16f).coerceIn(180.dp, 320.dp)
+    val panelHeight = ((coverSize * 1.18f) * 9f / 16f).coerceIn(180.dp, 320.dp)
     val focusInteractionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
@@ -732,14 +741,8 @@ private fun VideoContentPanel(
     ) {
         Box(
             modifier = Modifier
-                .width(panelWidth)
+                .fillMaxWidth()
                 .height(panelHeight)
-                .clip(panelShape)
-                .background(Color.Transparent)
-                .border(
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = if (darkTheme) 0.14f else 0.22f)),
-                    shape = panelShape
-                )
                 .clickable(
                     interactionSource = focusInteractionSource,
                     indication = null,
@@ -763,9 +766,13 @@ private fun VideoContentPanel(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
                         PlayerView(context).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             setPlayer(player)
                             setUseController(false)
-                            setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                            setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
                             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                             setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                             setKeepContentOnPlayerReset(true)
@@ -927,7 +934,7 @@ private fun PlayerBackgroundLayer(
 private fun ChapterMarkersOverlay(
     chapters: List<BiliChapter>,
     durationSeconds: Int,
-    accentColor: Color,
+    markerColor: Color,
     modifier: Modifier = Modifier
 ) {
     val durationMillis = durationSeconds * 1000L
@@ -937,12 +944,25 @@ private fun ChapterMarkersOverlay(
         usableChapters.forEach { chapter ->
             val ratio = (chapter.startMillis.toFloat() / durationMillis.toFloat()).coerceIn(0f, 1f)
             drawCircle(
-                color = accentColor.copy(alpha = 0.92f),
-                radius = 3.2.dp.toPx(),
+                color = markerColor,
+                radius = 2.8.dp.toPx(),
                 center = Offset(x = size.width * ratio, y = size.height / 2f)
             )
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MinimalSliderThumb(
+    color: Color,
+    interactionSource: MutableInteractionSource
+) {
+    SliderDefaults.Thumb(
+        interactionSource = interactionSource,
+        colors = SliderDefaults.colors(thumbColor = color),
+        thumbSize = DpSize(15.dp, 15.dp)
+    )
 }
 
 @Composable
@@ -958,8 +978,8 @@ private fun PlayerArtworkHero(
         PlayerArtworkStyle.ROUNDED_SQUARE -> Box(
             modifier = modifier
                 .size(coverSize)
-                .shadow(22.dp, RoundedCornerShape(percent = 9))
-                .clip(RoundedCornerShape(percent = 9))
+                .shadow(22.dp, RoundedCornerShape(percent = 6))
+                .clip(RoundedCornerShape(percent = 6))
                 .background(if (darkTheme) Zinc800 else Color(0xFFF9F9FA)),
             contentAlignment = Alignment.Center
         ) {
@@ -967,7 +987,7 @@ private fun PlayerArtworkHero(
                 coverUrl = song.coverUrl,
                 darkTheme = darkTheme,
                 modifier = Modifier.fillMaxSize(),
-                shape = RoundedCornerShape(percent = 9),
+                shape = RoundedCornerShape(percent = 6),
                 iconSize = (coverSize * 0.45f).coerceIn(96.dp, 150.dp)
             )
         }

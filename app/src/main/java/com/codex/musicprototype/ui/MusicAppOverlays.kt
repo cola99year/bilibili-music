@@ -1,5 +1,8 @@
 package com.codex.musicprototype
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -211,9 +214,13 @@ internal fun MusicAppModalHost(
     playlists: List<Playlist>,
     hiddenPlaylistIds: List<Int>,
     darkTheme: Boolean,
+    appUpdateState: AppUpdateUiState,
     clearCacheConfirmVisible: Boolean,
     logoutConfirmVisible: Boolean,
     syncFavoritesConfirmVisible: Boolean,
+    onDismissAppUpdateDialog: () -> Unit,
+    onConfirmAppUpdate: () -> Unit,
+    onExitForForceUpdate: () -> Unit,
     onDismissFavoritePicker: () -> Unit,
     onToggleFavoritePlaylist: (FavoritePickerState, Playlist, Boolean) -> Unit,
     onDismissBatchAction: () -> Unit,
@@ -280,5 +287,75 @@ internal fun MusicAppModalHost(
         confirmText = "同步",
         onDismiss = onDismissSyncFavoritesConfirm,
         onConfirm = onConfirmSyncFavorites
+    )
+
+    AppUpdateDialog(
+        state = appUpdateState,
+        onDismiss = onDismissAppUpdateDialog,
+        onConfirm = onConfirmAppUpdate,
+        onExit = onExitForForceUpdate
+    )
+}
+
+@Composable
+private fun AppUpdateDialog(
+    state: AppUpdateUiState,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    onExit: () -> Unit
+) {
+    val updateInfo = state.availableUpdate ?: return
+    if (!state.dialogVisible) return
+    val isForceUpdate = updateInfo.forceUpdate
+    val confirmText = when {
+        state.isDownloading -> "下载中…"
+        state.downloadedApkPath != null -> "安装更新"
+        else -> "立即更新"
+    }
+    AlertDialog(
+        onDismissRequest = {
+            if (!isForceUpdate && !state.isDownloading) {
+                onDismiss()
+            }
+        },
+        title = { Text(updateInfo.title) },
+        text = {
+            Text(
+                buildString {
+                    append("版本 ")
+                    append(updateInfo.versionName)
+                    append("\n\n")
+                    append(updateInfo.message)
+                    if (isForceUpdate) {
+                        append("\n\n这是一次强制更新，更新前无法继续使用当前版本。")
+                    }
+                }
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !state.isDownloading,
+                onClick = onConfirm
+            ) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            if (isForceUpdate) {
+                TextButton(
+                    enabled = !state.isDownloading,
+                    onClick = onExit
+                ) {
+                    Text("退出应用")
+                }
+            } else {
+                TextButton(
+                    enabled = !state.isDownloading,
+                    onClick = onDismiss
+                ) {
+                    Text("稍后再说")
+                }
+            }
+        }
     )
 }

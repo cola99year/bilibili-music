@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.media.AudioFocusRequest
 import android.media.AudioAttributes
 import android.media.AudioManager
@@ -72,6 +73,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import com.codex.musicprototype.ui.theme.MusicPrototypeTheme
 import com.codex.musicprototype.ui.theme.Zinc900
 import com.codex.musicprototype.ui.theme.Zinc950
@@ -79,6 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 
 /**
  * 组装应用根状态、页面导航和播放控制。
@@ -201,6 +204,7 @@ fun MusicApp(
     var logoutConfirmVisible by remember { mutableStateOf(false) }
     var syncFavoritesConfirmVisible by remember { mutableStateOf(false) }
     var clearCacheConfirmVisible by remember { mutableStateOf(false) }
+    var appUpdateState by remember { mutableStateOf(AppUpdateUiState()) }
     val scope = rememberCoroutineScope()
     var isResolvedPlayerPrepared by remember { mutableStateOf(false) }
     var shouldResumeAfterFocusLoss by remember { mutableStateOf(false) }
@@ -244,10 +248,11 @@ fun MusicApp(
                         } else {
                             runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
                         }
-                        if (playerContentMode == PlayerContentMode.VIDEO) {
-                            runCatching { videoPlayer.pause() }
-                        } else {
+                        if (isResolvedPlayerPrepared) {
                             runCatching { mediaPlayer.pause() }
+                        }
+                        if (playerContentMode == PlayerContentMode.VIDEO && isVideoPlayerPrepared) {
+                            runCatching { videoPlayer.pause() }
                         }
                         isPlaying = false
                     }
@@ -257,10 +262,26 @@ fun MusicApp(
                     if (shouldResumeAfterFocusLoss && !allowAudioMixing) {
                         shouldResumeAfterFocusLoss = false
                         runCatching {
-                            if (playerContentMode == PlayerContentMode.VIDEO && isVideoPlayerPrepared) {
-                                videoPlayer.play()
-                            } else if (isResolvedPlayerPrepared) {
+                            if (isResolvedPlayerPrepared) {
                                 mediaPlayer.start()
+                                if (playerContentMode == PlayerContentMode.VIDEO && isVideoPlayerPrepared) {
+                                    val targetPositionMs = runCatching {
+                                        mediaPlayer.currentPosition.toLong()
+                                    }.getOrNull()
+                                    runCatching {
+                                        if (targetPositionMs != null) {
+                                            val currentVideoPosition = runCatching {
+                                                videoPlayer.currentPosition
+                                            }.getOrNull() ?: 0L
+                                            if (kotlin.math.abs(currentVideoPosition - targetPositionMs) > 420L) {
+                                                videoPlayer.seekTo(targetPositionMs.coerceAtLeast(0L))
+                                            }
+                                        }
+                                        videoPlayer.play()
+                                    }
+                                }
+                            } else if (playerContentMode == PlayerContentMode.VIDEO && isVideoPlayerPrepared) {
+                                videoPlayer.play()
                             }
                             isPlaying = true
                         }
@@ -610,6 +631,116 @@ fun MusicApp(
         playbackState = playbackState.copy(message = message)
         modeHintText = message
         modeHintVersion += 1
+    }
+
+    val packageInfo = remember(context) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(0)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+    }
+    val currentAppVersionCode = remember(packageInfo) {
+        PackageInfoCompat.getLongVersionCode(packageInfo).toInt()
+    }
+    val appVersionLabel = remember(packageInfo) {
+        packageInfo.versionName.orEmpty()
+    }
+
+    fun dismissAppUpdateDialog() {
+        if (appUpdateState.availableUpdate?.forceUpdate == true) return
+        appUpdateState = appUpdateState.copy(dialogVisible = false)
+    }
+
+    fun checkAppUpdate(userInitiated: Boolean = false) {
+        if (appUpdateState.isChecking || appUpdateState.isDownloading) return
+        appUpdateState = appUpdateState.copy(isChecking = true)
+        scope.launch {
+            runCatching {
+                fetchRemoteAppUpdate()
+            }.onSuccess { updateInfo ->
+                if (updateInfo.versionCode > currentAppVersionCode) {
+                    val downloadedApkPath = appUpdateState
+                        .takeIf { it.availableUpdate?.versionCode == updateInfo.versionCode }
+                        ?.downloadedApkPath
+                        ?.takeIf { path -> File(path).exists() }
+                    appUpdateState = AppUpdateUiState(
+                        availableUpdate = updateInfo,
+                        dialogVisible = userInitiated || updateInfo.forceUpdate,
+                        downloadedApkPath = downloadedApkPath
+                    )
+                    if (userInitiated && !appUpdateState.dialogVisible) {
+                        showMessage("发现新版本 ${updateInfo.versionName}")
+                    }
+                } else {
+                    appUpdateState = AppUpdateUiState()
+                    if (userInitiated) {
+                        showMessage("当前已是最新版本")
+                    }
+                }
+            }.onFailure { error ->
+                appUpdateState = appUpdateState.copy(isChecking = false)
+                if (userInitiated) {
+                    showMessage(error.message ?: "检查更新失败")
+                }
+            }
+        }
+    }
+
+    fun confirmAppUpdate() {
+        val downloadedApk = appUpdateState.downloadedApkPath
+            ?.let(::File)
+            ?.takeIf { it.exists() }
+        if (downloadedApk != null) {
+            if (canInstallUnknownApps(context)) {
+                installDownloadedApk(context, downloadedApk)
+            } else {
+                openUnknownAppSourcesSettings(context)
+                showMessage("请允许本应用安装未知来源应用后，再点一次安装更新")
+            }
+            return
+        }
+        val updateInfo = appUpdateState.availableUpdate ?: return
+        if (appUpdateState.isDownloading) return
+        appUpdateState = appUpdateState.copy(isDownloading = true)
+        scope.launch {
+            runCatching {
+                downloadAppUpdateApk(context, updateInfo)
+            }.onSuccess { apkFile ->
+                appUpdateState = appUpdateState.copy(
+                    isDownloading = false,
+                    dialogVisible = true,
+                    downloadedApkPath = apkFile.absolutePath
+                )
+                if (canInstallUnknownApps(context)) {
+                    installDownloadedApk(context, apkFile)
+                } else {
+                    openUnknownAppSourcesSettings(context)
+                    showMessage("更新包已下载，请允许安装未知来源应用后继续安装")
+                }
+            }.onFailure { error ->
+                appUpdateState = appUpdateState.copy(isDownloading = false)
+                showMessage(error.message ?: "下载更新失败")
+            }
+        }
+    }
+
+    val availableAppUpdate = appUpdateState.availableUpdate
+    val appUpdateStatus = when {
+        appUpdateState.isDownloading -> "更新包下载中"
+        availableAppUpdate != null -> "发现新版本 ${availableAppUpdate.versionName}"
+        appUpdateState.isChecking -> "正在检查更新"
+        else -> ""
+    }
+    val appUpdateActionLabel = when {
+        appUpdateState.isChecking -> "检查中"
+        appUpdateState.downloadedApkPath != null -> "安装"
+        appUpdateState.availableUpdate != null -> "更新"
+        else -> "检查"
     }
 
     val allPlayableSongs = remember(searchState.results, playlists.toList()) {
@@ -2570,6 +2701,10 @@ fun MusicApp(
         }
     }
 
+    LaunchedEffect(Unit) {
+        checkAppUpdate(userInitiated = false)
+    }
+
     LaunchedEffect(activePlayerSong?.stableKey, isPlaying, playbackSessionSyncVersion) {
         val song = activePlayerSong
         if (song == null) {
@@ -2673,6 +2808,10 @@ fun MusicApp(
                     keepPlayerScreenOn = keepPlayerScreenOn,
                     playerArtworkStyle = playerArtworkStyle,
                     playerBackgroundStyle = playerBackgroundStyle,
+                    appVersionLabel = appVersionLabel,
+                    appUpdateStatus = appUpdateStatus,
+                    appUpdateActionLabel = appUpdateActionLabel,
+                    isCheckingAppUpdate = appUpdateState.isChecking,
                     onToggleAudioMixing = ::updateAllowAudioMixing,
                     onToggleKeepPlayerScreenOn = ::updateKeepPlayerScreenOn,
                     onUpdatePlayerArtworkStyle = ::updatePlayerArtworkStyle,
@@ -2681,6 +2820,7 @@ fun MusicApp(
                     onOpenPlayerArtworkStyle = { openSettingsSubPage(RootScreen.SettingsPlayback.route) },
                     onOpenHiddenPlaylists = { openSettingsSubPage(RootScreen.SettingsHiddenPlaylists.route) },
                     onOpenCacheSettings = { openSettingsSubPage(RootScreen.SettingsCache.route) },
+                    onCheckAppUpdate = { checkAppUpdate(userInitiated = true) },
                     themeMode = themeMode,
                     onThemeModeChange = ::updateThemeMode,
                     onTogglePlaylistVisibility = ::togglePlaylistVisibility,
@@ -2796,9 +2936,13 @@ fun MusicApp(
                 playlists = playlists,
                 hiddenPlaylistIds = hiddenPlaylistIds,
                 darkTheme = darkTheme,
+                appUpdateState = appUpdateState,
                 clearCacheConfirmVisible = clearCacheConfirmVisible,
                 logoutConfirmVisible = logoutConfirmVisible,
                 syncFavoritesConfirmVisible = syncFavoritesConfirmVisible,
+                onDismissAppUpdateDialog = ::dismissAppUpdateDialog,
+                onConfirmAppUpdate = ::confirmAppUpdate,
+                onExitForForceUpdate = { activity?.finishAffinity() },
                 onDismissFavoritePicker = { favoritePickerState = null },
                 onToggleFavoritePlaylist = ::toggleFavoritePlaylist,
                 onDismissBatchAction = { batchPlaylistActionState = null },
