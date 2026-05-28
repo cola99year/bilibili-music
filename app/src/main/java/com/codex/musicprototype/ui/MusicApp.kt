@@ -2948,7 +2948,7 @@ fun MusicApp(
                         if (streamInfo == null) {
                             showMessage("当前歌曲没有可查看的评论区")
                         } else {
-                            transitionUnderlay = currentTransitionUnderlay()
+                            transitionUnderlay = null
                             navController.navigate(RootScreen.PlayerComments.create(song.id))
                         }
                     },
