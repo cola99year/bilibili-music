@@ -29,6 +29,7 @@ import androidx.navigation.navArgument
 internal fun MusicAppNavigationHost(
     navController: NavHostController,
     transitionUnderlayVisible: Boolean,
+    suppressActivePlayerVideoUi: Boolean,
     navHostBackgroundColor: Color,
     searchState: SearchUiState,
     allPlayableSongs: List<Song>,
@@ -542,12 +543,15 @@ internal fun MusicAppNavigationHost(
                 backgroundStyle = playerBackgroundStyle,
                 artworkRotationDegrees = miniPlayerArtworkRotationDegrees,
                 darkTheme = darkTheme,
-                videoPlayer = if (playerContentMode == PlayerContentMode.VIDEO) {
+                videoPlayer = if (
+                    playerContentMode == PlayerContentMode.VIDEO &&
+                    !suppressActivePlayerVideoUi
+                ) {
                     videoPlayer
                 } else {
                     null
                 },
-                isVideoAvailable = song.streamInfo != null,
+                isVideoAvailable = song.streamInfo != null && !suppressActivePlayerVideoUi,
                 isVideoFullscreen = isVideoFullscreen,
                 onBack = { onPlayerBack(song) },
                 chapters = currentChapters,

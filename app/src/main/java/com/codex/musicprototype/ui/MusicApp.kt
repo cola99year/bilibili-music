@@ -2819,6 +2819,7 @@ fun MusicApp(
                 MusicAppNavigationHost(
                     navController = navController,
                     transitionUnderlayVisible = transitionUnderlayVisible,
+                    suppressActivePlayerVideoUi = currentRoute == RootScreen.PlayerComments.route,
                     navHostBackgroundColor = navHostBackgroundColor,
                     searchState = searchState,
                     allPlayableSongs = allPlayableSongs,
