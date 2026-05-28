@@ -291,17 +291,6 @@ private fun PlayerCommentsTransitionBackdrop(
                     )
                 )
         ) {
-            SongArtwork(
-                coverUrl = song.coverUrl,
-                darkTheme = darkTheme,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = if (playerContentMode == PlayerContentMode.VIDEO) 0.30f else 1f
-                    },
-                shape = RoundedCornerShape(if (playerContentMode == PlayerContentMode.VIDEO) 24.dp else 34.dp),
-                iconSize = 128.dp
-            )
             if (playerContentMode == PlayerContentMode.VIDEO) {
                 Box(
                     modifier = Modifier
@@ -309,12 +298,48 @@ private fun PlayerCommentsTransitionBackdrop(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.18f),
-                                    Color.Black.copy(alpha = 0.34f)
+                                    palette.backgroundTop.copy(alpha = 0.78f),
+                                    palette.backgroundMid.copy(alpha = 0.58f),
+                                    palette.backgroundBottom.copy(alpha = 0.92f)
                                 )
                             )
                         )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.04f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.12f)
+                                )
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(72.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.16f),
+                                    Color.Black.copy(alpha = 0.32f)
+                                )
+                            )
+                        )
+                )
+            } else {
+                SongArtwork(
+                    coverUrl = song.coverUrl,
+                    darkTheme = darkTheme,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(34.dp),
+                    iconSize = 128.dp
                 )
             }
         }
