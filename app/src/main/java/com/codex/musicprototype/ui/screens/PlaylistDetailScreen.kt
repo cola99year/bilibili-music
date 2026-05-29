@@ -70,6 +70,7 @@ fun PlaylistDetailPage(
     playlist: Playlist,
     darkTheme: Boolean,
     currentPlayingSong: Song?,
+    cachedSongBadgeKinds: Map<String, CacheBadgeKind> = emptyMap(),
     bottomContentPadding: Dp = 0.dp,
     initialScrollSnapshot: ListScrollSnapshot = ListScrollSnapshot(),
     onBack: () -> Unit,
@@ -81,6 +82,7 @@ fun PlaylistDetailPage(
     onBatchCopy: (List<Song>) -> Unit,
     onBatchMove: (List<Song>) -> Unit,
     onBatchRemove: (List<Song>) -> Unit,
+    onBatchDeleteCache: (List<Song>) -> Unit = {},
     onScrollSnapshotChange: (ListScrollSnapshot) -> Unit = {}
 ) {
     var keyword by rememberSaveable(playlist.id) { mutableStateOf("") }
@@ -330,6 +332,7 @@ fun PlaylistDetailPage(
                         song = song,
                         darkTheme = darkTheme,
                         isCurrentPlaying = currentPlayingSong?.let { song.isSameMedia(it) } == true,
+                        cacheBadgeKind = cachedSongBadgeKinds[song.stableKey],
                         selected = selectedSongKeys.contains(song.stableKey),
                         selectionMode = selectionMode,
                         onToggleSelect = {
@@ -386,6 +389,13 @@ fun PlaylistDetailPage(
                         if (selectedSongs.isNotEmpty()) {
                             showBatchRemoveConfirm = true
                         }
+                    },
+                    onDeleteCache = {
+                        if (selectedSongs.isNotEmpty()) {
+                            onBatchDeleteCache(selectedSongs)
+                            selectedSongKeys = emptySet()
+                            selectionMode = false
+                        }
                     }
                 )
             }
@@ -425,7 +435,8 @@ private fun BatchActionBar(
     onPlayNext: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onDeleteCache: () -> Unit
 ) {
     Row(
         modifier = modifier
@@ -463,6 +474,13 @@ private fun BatchActionBar(
             enabled = enabled,
             darkTheme = darkTheme,
             onClick = onDelete
+        )
+        BatchActionItem(
+            icon = Icons.Default.RadioButtonUnchecked,
+            label = "删缓存",
+            enabled = enabled,
+            darkTheme = darkTheme,
+            onClick = onDeleteCache
         )
     }
 }

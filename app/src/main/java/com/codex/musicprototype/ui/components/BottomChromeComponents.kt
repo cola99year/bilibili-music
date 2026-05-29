@@ -142,10 +142,12 @@ fun BottomTabs(
 }
 
 @Composable
-fun MiniPlayer(
+internal fun MiniPlayer(
     song: Song,
     isPlaying: Boolean,
-    rotationDegrees: Float,
+    artworkRotationController: ArtworkRotationController,
+    artworkStyle: PlayerArtworkStyle,
+    isFullyCached: Boolean = false,
     darkTheme: Boolean,
     modifier: Modifier = Modifier,
     onOpenPlayer: () -> Unit,
@@ -214,8 +216,10 @@ fun MiniPlayer(
             ) {
                 RotatingMiniArtwork(
                     coverUrl = song.coverUrl,
+                    artworkRotationController = artworkRotationController,
+                    songKey = song.stableKey,
                     darkTheme = darkTheme,
-                    rotationDegrees = rotationDegrees,
+                    shouldRotate = isPlaying && artworkStyle == PlayerArtworkStyle.ROTATING_DISC,
                     modifier = Modifier.size(miniHeight - 6.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -228,13 +232,20 @@ fun MiniPlayer(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = song.artist,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (darkTheme) Zinc400 else Zinc500
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = song.artist,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (darkTheme) Zinc400 else Zinc500,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isFullyCached) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            CachedMediaBadge(darkTheme = darkTheme, kind = CacheBadgeKind.FULL)
+                        }
+                    }
                 }
                 IconButton(onClick = onPlayPause, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -258,10 +269,16 @@ fun MiniPlayer(
 @Composable
 private fun RotatingMiniArtwork(
     coverUrl: String?,
+    artworkRotationController: ArtworkRotationController,
+    songKey: String,
     darkTheme: Boolean,
-    rotationDegrees: Float,
+    shouldRotate: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val rotationDegrees = rememberPlaybackArtworkRotationDegrees(
+        controller = artworkRotationController.takeIf { shouldRotate || it.currentDegrees() > 0f },
+        rotationKey = songKey
+    )
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center

@@ -144,3 +144,12 @@ fun formatTime(seconds: Int): String {
     val second = seconds % 60
     return "%d:%02d".format(minute, second)
 }
+
+fun formatPlaybackSpeedLabel(speed: Float): String {
+    val normalized = ((speed * 20f).toInt() / 20f)
+    return if (kotlin.math.abs(normalized * 10f - kotlin.math.round(normalized * 10f)) < 0.001f) {
+        String.format("%.1fx", normalized)
+    } else {
+        String.format("%.2fx", normalized)
+    }
+}

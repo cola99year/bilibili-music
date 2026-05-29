@@ -48,6 +48,7 @@ fun SettingsPage(
     darkTheme: Boolean,
     allowAudioMixing: Boolean,
     keepPlayerScreenOn: Boolean,
+    autoPlayLastSong: Boolean,
     playerArtworkStyle: PlayerArtworkStyle,
     playerBackgroundStyle: PlayerBackgroundStyle,
     appVersionLabel: String,
@@ -57,6 +58,7 @@ fun SettingsPage(
     onBack: () -> Unit,
     onToggleAudioMixing: (Boolean) -> Unit,
     onToggleKeepPlayerScreenOn: (Boolean) -> Unit,
+    onToggleAutoPlayLastSong: (Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenPlayerArtworkStyle: () -> Unit,
     onOpenHiddenPlaylists: () -> Unit,
@@ -100,6 +102,18 @@ fun SettingsPage(
                     },
                     checked = keepPlayerScreenOn,
                     onCheckedChange = onToggleKeepPlayerScreenOn
+                )
+                BoardDivider(darkTheme = darkTheme)
+                SettingsToggleBoardRow(
+                    darkTheme = darkTheme,
+                    title = "打开 App 自动播放上次歌曲",
+                    subtitle = if (autoPlayLastSong) {
+                        "有上次播放缓存时，启动后会自动续播"
+                    } else {
+                        "关闭后仅恢复歌曲与进度，不会自动开始播放"
+                    },
+                    checked = autoPlayLastSong,
+                    onCheckedChange = onToggleAutoPlayLastSong
                 )
                 BoardDivider(darkTheme = darkTheme)
                 SettingsEntryBoardRow(
@@ -475,86 +489,217 @@ fun CacheSettingsPage(
     state: CacheSettingsUiState,
     onBack: () -> Unit,
     onSelectLimit: (ArtworkCacheLimit) -> Unit,
-    onClearCache: () -> Unit
+    onToggleAutoCacheFavorites: (Boolean) -> Unit,
+    onToggleCacheAudioOnly: (Boolean) -> Unit,
+    onClearArtworkCache: () -> Unit,
+    onClearMediaCache: () -> Unit,
+    onDeleteCachedEntry: (CachedMediaEntry) -> Unit = {}
 ) {
     var sliderValue by remember(state.selectedLimit) {
         mutableFloatStateOf(ArtworkCacheLimit.entries.indexOf(state.selectedLimit).toFloat())
     }
     GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(16.dp)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            TopSettingsHeader(title = "缓存", darkTheme = darkTheme, onBack = onBack)
-            Spacer(modifier = Modifier.height(8.dp))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(if (darkTheme) Zinc800 else Color.White)
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-            ) {
-                Text(text = "缓存最大占用", fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
+            item {
+                Spacer(modifier = Modifier.height(16.dp))
+                TopSettingsHeader(title = "缓存", darkTheme = darkTheme, onBack = onBack)
+            }
+            item {
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Slider(
-                        value = sliderValue,
-                        onValueChange = { value ->
-                            sliderValue = value
-                        },
-                        onValueChangeFinished = {
-                            val index = sliderValue.toInt().coerceIn(0, ArtworkCacheLimit.entries.lastIndex)
-                            sliderValue = index.toFloat()
-                            onSelectLimit(ArtworkCacheLimit.entries[index])
-                        },
-                        valueRange = 0f..ArtworkCacheLimit.entries.lastIndex.toFloat(),
-                        steps = (ArtworkCacheLimit.entries.size - 2).coerceAtLeast(0),
-                        modifier = Modifier.weight(1f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = if (darkTheme) Emerald400 else Pink500,
-                            activeTrackColor = if (darkTheme) Emerald400 else Pink500
-                        )
-                    )
-                    Text(
-                        text = state.selectedLimit.label,
-                        modifier = Modifier.padding(start = 12.dp),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "只限制封面图片缓存。达到上限后会自动清理最旧缓存",
-                    color = if (darkTheme) Zinc400 else Zinc500
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (darkTheme) Zinc800 else Color.White)
+                            .padding(horizontal = 16.dp, vertical = 16.dp)
+                    ) {
+                        Text(text = "封面缓存最大占用", fontWeight = FontWeight.SemiBold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Slider(
+                                value = sliderValue,
+                                onValueChange = { value ->
+                                    sliderValue = value
+                                },
+                                onValueChangeFinished = {
+                                    val index = sliderValue.toInt().coerceIn(0, ArtworkCacheLimit.entries.lastIndex)
+                                    sliderValue = index.toFloat()
+                                    onSelectLimit(ArtworkCacheLimit.entries[index])
+                                },
+                                valueRange = 0f..ArtworkCacheLimit.entries.lastIndex.toFloat(),
+                                steps = (ArtworkCacheLimit.entries.size - 2).coerceAtLeast(0),
+                                modifier = Modifier.weight(1f),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = if (darkTheme) Emerald400 else Pink500,
+                                    activeTrackColor = if (darkTheme) Emerald400 else Pink500
+                                )
+                            )
+                            Text(
+                                text = state.selectedLimit.label,
+                                modifier = Modifier.padding(start = 12.dp),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "当前缓存占用",
+                            text = "封面图片达到上限后会自动清理最旧缓存。歌曲音频和 MV 缓存独立管理，不受这里限制。",
                             color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (darkTheme) Zinc800 else Color.White)
+                    ) {
+                        SettingsToggleBoardRow(
+                            darkTheme = darkTheme,
+                            title = "自动缓存收藏歌曲",
+                            subtitle = if (state.autoCacheFavorites) {
+                                "仅自动缓存自己收藏夹里的歌曲，不会缓存临时搜索结果播放。"
+                            } else {
+                                "默认开启。关闭后只会手动使用缓存，不会自动缓存收藏歌曲。"
+                            },
+                            checked = state.autoCacheFavorites,
+                            onCheckedChange = onToggleAutoCacheFavorites
+                        )
+                        BoardDivider(darkTheme = darkTheme)
+                        SettingsToggleBoardRow(
+                            darkTheme = darkTheme,
+                            title = "只缓存音频不缓存 MV",
+                            subtitle = if (state.cacheAudioOnly) {
+                                "默认开启。开启后自动缓存只下载音频，不下载 MV 画面。"
+                            } else {
+                                "关闭后自动缓存会同时下载音频和 MV。"
+                            },
+                            checked = state.cacheAudioOnly,
+                            onCheckedChange = onToggleCacheAudioOnly
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (darkTheme) Zinc800 else Color.White)
+                            .padding(horizontal = 16.dp, vertical = 16.dp)
+                    ) {
+                        Text(
+                            text = "缓存占用",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "封面缓存：${formatCacheSize(state.currentUsageBytes)}",
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                        Text(
+                            text = "媒体缓存：${formatCacheSize(state.mediaUsageBytes)}",
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            Text(
+                                text = if (state.isClearing) "清理中…" else "清理封面缓存",
+                                color = if (darkTheme) Emerald400 else Pink500,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable(enabled = !state.isClearing) { onClearArtworkCache() }
+                            )
+                            Text(
+                                text = if (state.isClearing) "清理中…" else "清理媒体缓存",
+                                color = if (darkTheme) Emerald400 else Pink500,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable(enabled = !state.isClearing) { onClearMediaCache() }
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    text = "缓存内容管理",
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            if (state.cachedEntries.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (darkTheme) Zinc800 else Color.White)
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            text = "还没有已缓存完成的歌曲",
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                    }
+                }
+            } else {
+                items(state.cachedEntries, key = { it.songKey }) { entry ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (darkTheme) Zinc800 else Color.White)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = entry.title,
+                            fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = formatCacheSize(state.currentUsageBytes),
-                            fontWeight = FontWeight.SemiBold
+                            text = buildString {
+                                append(entry.artist)
+                                if (!entry.audioQualityLabel.isNullOrBlank()) {
+                                    append(" · ")
+                                    append(entry.audioQualityLabel)
+                                }
+                                append(" · ")
+                                append(
+                                    when {
+                                        entry.isComplete -> "音频 + MV"
+                                        entry.hasAudio -> "仅音频"
+                                        entry.hasVideo -> "仅 MV"
+                                        else -> "无缓存"
+                                    }
+                                )
+                                if (entry.totalBytes > 0L) {
+                                    append(" · ")
+                                    append(formatCacheSize(entry.totalBytes))
+                                }
+                            },
+                            color = if (darkTheme) Zinc400 else Zinc500
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "删除缓存",
+                            color = if (darkTheme) Emerald400 else Pink500,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { onDeleteCachedEntry(entry) }
                         )
                     }
-                    Text(
-                        text = if (state.isClearing) "清理中…" else "清除缓存",
-                        color = if (darkTheme) Emerald400 else Pink500,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(enabled = !state.isClearing) { onClearCache() }
-                    )
                 }
+            }
+            item {
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }

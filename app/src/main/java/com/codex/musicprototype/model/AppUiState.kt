@@ -81,6 +81,10 @@ enum class PlayerContentMode {
 data class CacheSettingsUiState(
     val selectedLimit: ArtworkCacheLimit = ArtworkCacheLimit.MEDIUM,
     val currentUsageBytes: Long = 0L,
+    val mediaUsageBytes: Long = 0L,
+    val cachedEntries: List<CachedMediaEntry> = emptyList(),
+    val autoCacheFavorites: Boolean = false,
+    val cacheAudioOnly: Boolean = true,
     val isClearing: Boolean = false
 )
 

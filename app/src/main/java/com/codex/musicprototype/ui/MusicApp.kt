@@ -9,6 +9,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -16,6 +17,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
@@ -49,7 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -80,6 +82,7 @@ import androidx.core.content.pm.PackageInfoCompat
 import com.codex.musicprototype.ui.theme.MusicPrototypeTheme
 import com.codex.musicprototype.ui.theme.Zinc900
 import com.codex.musicprototype.ui.theme.Zinc950
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -124,6 +127,25 @@ fun MusicApp(
     var keepPlayerScreenOn by rememberSaveable {
         mutableStateOf(preferences.getBoolean("keep_player_screen_on", false))
     }
+    var autoPlayLastSong by rememberSaveable {
+        mutableStateOf(preferences.getBoolean(AutoPlayLastSongPreferenceKey, false))
+    }
+    var autoCacheFavorites by rememberSaveable {
+        mutableStateOf(preferences.getBoolean(AutoCacheFavoritesPreferenceKey, true))
+    }
+    var cacheAudioOnly by rememberSaveable {
+        mutableStateOf(preferences.getBoolean(CacheAudioOnlyPreferenceKey, true))
+    }
+    var playbackSpeed by rememberSaveable {
+        mutableFloatStateOf(
+            preferences.getFloat(PlaybackSpeedPreferenceKey, 1f).coerceIn(0.7f, 2f)
+        )
+    }
+    var playbackSpeedPitchFollowsSpeed by rememberSaveable {
+        mutableStateOf(
+            preferences.getBoolean(PlaybackSpeedPitchFollowsSpeedPreferenceKey, false)
+        )
+    }
     var preferredAudioQualityKey by rememberSaveable {
         mutableStateOf(preferences.getString("preferred_audio_quality_key", null))
     }
@@ -153,7 +175,11 @@ fun MusicApp(
     }
     var cacheSettingsState by remember {
         mutableStateOf(
-            CacheSettingsUiState(selectedLimit = artworkCacheLimit)
+            CacheSettingsUiState(
+                selectedLimit = artworkCacheLimit,
+                autoCacheFavorites = autoCacheFavorites,
+                cacheAudioOnly = cacheAudioOnly
+            )
         )
     }
     val playlists = remember { mutableStateListOf<Playlist>() }
@@ -178,11 +204,19 @@ fun MusicApp(
     }
     var currentSongId by rememberSaveable { mutableIntStateOf(0) }
     var currentSourcePlaylistId by rememberSaveable { mutableIntStateOf(0) }
-    var playbackMode by rememberSaveable { mutableStateOf(PlaybackMode.SEQUENCE) }
+    var playbackMode by rememberSaveable {
+        mutableStateOf(
+            preferences.getString(PlaybackModePreferenceKey, null)
+                ?.let { stored -> PlaybackMode.entries.firstOrNull { it.name == stored } }
+                ?: PlaybackMode.SEQUENCE
+        )
+    }
     var preferredPlayerContentMode by rememberSaveable { mutableStateOf(PlayerContentMode.ARTWORK) }
     var playerContentMode by rememberSaveable { mutableStateOf(PlayerContentMode.ARTWORK) }
-    var isPlaying by rememberSaveable { mutableStateOf(false) }
-    var progress by rememberSaveable { mutableFloatStateOf(0f) }
+    val isPlayingState = rememberSaveable { mutableStateOf(false) }
+    var isPlaying by isPlayingState
+    val progressState = rememberSaveable { mutableFloatStateOf(0f) }
+    var progress by progressState
     var loginState by remember { mutableStateOf(LoginUiState()) }
     var showLoginStatus by remember { mutableStateOf(true) }
     var playbackState by remember { mutableStateOf(PlaybackUiState()) }
@@ -201,13 +235,17 @@ fun MusicApp(
     var batchPlaylistActionState by remember { mutableStateOf<BatchPlaylistActionState?>(null) }
     var currentSongSnapshot by remember { mutableStateOf<Song?>(null) }
     var playbackQueue by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var hasAttemptedPlaybackRestore by remember { mutableStateOf(false) }
+    var restoredPlaybackQueueLocked by remember { mutableStateOf(false) }
+    var restoredFavoriteSongKey by remember { mutableStateOf<String?>(null) }
+    var restoredFavoriteState by remember { mutableStateOf<Boolean?>(null) }
     var playbackHistory by remember { mutableStateOf<List<Song>>(emptyList()) }
     var queuedPrioritySongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var modeHintText by remember { mutableStateOf<String?>(null) }
     var modeHintVersion by remember { mutableIntStateOf(0) }
     var logoutConfirmVisible by remember { mutableStateOf(false) }
     var syncFavoritesConfirmVisible by remember { mutableStateOf(false) }
-    var clearCacheConfirmVisible by remember { mutableStateOf(false) }
+    var cacheClearConfirmTarget by remember { mutableStateOf<CacheClearTarget?>(null) }
     var appUpdateState by remember { mutableStateOf(AppUpdateUiState()) }
     var isAppInForeground by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
@@ -223,6 +261,7 @@ fun MusicApp(
     var pendingVideoInitialSync by remember { mutableStateOf(false) }
     var pendingVideoCatchUp by remember { mutableStateOf(false) }
     var transitionUnderlay by remember { mutableStateOf<TransitionUnderlay?>(null) }
+    var showPlayerCommentsOverlay by rememberSaveable { mutableStateOf(false) }
     var handlePlaybackCompletion: (() -> Unit)? = null
     val audioManager = remember {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -638,6 +677,142 @@ fun MusicApp(
         modeHintVersion += 1
     }
 
+    suspend fun refreshCacheState() {
+        val artworkUsage = ArtworkImageLoaderProvider.cacheUsageBytes(context)
+        val mediaSnapshot = MediaCacheManager.snapshot(context)
+        cacheSettingsState = cacheSettingsState.copy(
+            selectedLimit = artworkCacheLimit,
+            currentUsageBytes = artworkUsage,
+            mediaUsageBytes = mediaSnapshot.totalUsageBytes,
+            cachedEntries = mediaSnapshot.entries,
+            autoCacheFavorites = autoCacheFavorites,
+            cacheAudioOnly = cacheAudioOnly,
+            isClearing = false
+        )
+    }
+
+    fun isSongFullyCached(song: Song): Boolean {
+        return cacheSettingsState.cachedEntries.any { entry ->
+            entry.songKey == song.stableKey && entry.isComplete
+        }
+    }
+
+    fun cacheSongMediaInBackground(song: Song, source: BiliPlayableSource) {
+        if (!autoCacheFavorites) return
+        val collected = playlists.any { playlist ->
+            playlist.remoteMediaId != null && playlist.songs.any { it.isSameMedia(song) }
+        }
+        if (!collected || song.streamInfo == null) return
+        scope.launch {
+            runCatching {
+                MediaCacheManager.cacheAudio(context, song, source)
+                if (!cacheAudioOnly) {
+                    val mediaSource = BiliIntegration.resolvePlayableMediaSource(
+                        streamInfo = song.streamInfo,
+                        preferredQualityKey = source.qualityKey ?: preferredAudioQualityKey
+                    )
+                    MediaCacheManager.cacheVideo(context, song, mediaSource)
+                }
+                refreshCacheState()
+            }
+        }
+    }
+
+    fun currentPlaybackPositionMs(song: Song, preferVideoPosition: Boolean = false): Long {
+        val durationMs = (song.durationSeconds * 1000L).coerceAtLeast(0L)
+        val progressPositionMs = if (durationMs > 0L) {
+            (durationMs.toFloat() * progress.coerceIn(0f, 1f)).toLong()
+        } else {
+            0L
+        }
+        val audioPositionMs = if (isResolvedPlayerPrepared) {
+            runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
+        } else {
+            null
+        }
+        val videoPositionMs = if (isVideoPlayerPrepared && videoPlayer.mediaItemCount > 0) {
+            runCatching { videoPlayer.currentPosition }.getOrNull()
+        } else {
+            null
+        }
+        val candidates = if (preferVideoPosition) {
+            listOfNotNull(videoPositionMs, audioPositionMs, resumePositionMs, progressPositionMs)
+        } else {
+            listOfNotNull(audioPositionMs, videoPositionMs, resumePositionMs, progressPositionMs)
+        }
+        return candidates.firstOrNull()?.coerceAtLeast(0L) ?: 0L
+    }
+
+    fun applyPlaybackSpeedToAudioPlayer() {
+        if (!isResolvedPlayerPrepared) return
+        runCatching {
+            mediaPlayer.playbackParams = PlaybackParams()
+                .setSpeed(playbackSpeed)
+                .setPitch(
+                    if (playbackSpeedPitchFollowsSpeed) {
+                        playbackSpeed
+                    } else {
+                        1f
+                    }
+                )
+        }
+    }
+
+    fun applyPlaybackSpeedToVideoPlayer(speed: Float = playbackSpeed) {
+        if (videoPlayer.mediaItemCount == 0) return
+        runCatching {
+            videoPlayer.setPlaybackParameters(PlaybackParameters(speed.coerceIn(0.5f, 2f)))
+        }
+    }
+
+    fun updateAutoPlayLastSong(enabled: Boolean) {
+        autoPlayLastSong = enabled
+        preferences.edit().putBoolean(AutoPlayLastSongPreferenceKey, enabled).apply()
+    }
+
+    fun updateAutoCacheFavorites(enabled: Boolean) {
+        autoCacheFavorites = enabled
+        cacheSettingsState = cacheSettingsState.copy(autoCacheFavorites = enabled)
+        preferences.edit().putBoolean(AutoCacheFavoritesPreferenceKey, enabled).apply()
+        showMessage(if (enabled) "已开启自动缓存收藏歌曲" else "已关闭自动缓存收藏歌曲")
+    }
+
+    fun updateCacheAudioOnly(enabled: Boolean) {
+        cacheAudioOnly = enabled
+        cacheSettingsState = cacheSettingsState.copy(cacheAudioOnly = enabled)
+        preferences.edit().putBoolean(CacheAudioOnlyPreferenceKey, enabled).apply()
+        showMessage(if (enabled) "已改为默认仅缓存音频" else "已改为默认同时缓存音频和 MV")
+    }
+
+    fun updatePlaybackSpeed(speed: Float) {
+        playbackSpeed = speed.coerceIn(0.7f, 2f)
+        preferences.edit().putFloat(PlaybackSpeedPreferenceKey, playbackSpeed).apply()
+        applyPlaybackSpeedToAudioPlayer()
+        if (!pendingVideoCatchUp) {
+            applyPlaybackSpeedToVideoPlayer()
+        }
+        showMessage("播放速度已切换为 ${formatPlaybackSpeedLabel(playbackSpeed)}")
+        requestPlaybackSessionSync()
+    }
+
+    fun updatePlaybackSpeedPitchMode(enabled: Boolean) {
+        playbackSpeedPitchFollowsSpeed = enabled
+        preferences.edit()
+            .putBoolean(PlaybackSpeedPitchFollowsSpeedPreferenceKey, enabled)
+            .apply()
+        applyPlaybackSpeedToAudioPlayer()
+        if (!pendingVideoCatchUp) {
+            applyPlaybackSpeedToVideoPlayer()
+        }
+        showMessage(
+            if (enabled) {
+                "已开启音调随倍速变化"
+            } else {
+                "已关闭音调随倍速变化"
+            }
+        )
+    }
+
     val packageInfo = remember(context) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             context.packageManager.getPackageInfo(
@@ -772,7 +947,21 @@ fun MusicApp(
         ?: currentSongSnapshot?.takeIf { it.id == currentSongId }
     val activePlayerSong = currentSong ?: currentSongSnapshot
     val displayPlayQueue = activeQueue.takeIf { it.isNotEmpty() } ?: listOfNotNull(activePlayerSong)
-    var miniPlayerArtworkRotationDegrees by remember { mutableFloatStateOf(0f) }
+    val artworkRotationController = rememberArtworkRotationController()
+    val previousQueuePreviewSong = remember(activePlayerSong?.stableKey, playbackMode, activeQueue) {
+        val song = activePlayerSong ?: return@remember null
+        if (activeQueue.size <= 1) return@remember null
+        val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(song) }.takeIf { it >= 0 } ?: return@remember null
+        activeQueue[(currentIndex - 1).floorMod(activeQueue.size)]
+            .takeUnless { it.isSameMedia(song) }
+    }
+    val nextQueuePreviewSong = remember(activePlayerSong?.stableKey, playbackMode, activeQueue) {
+        val song = activePlayerSong ?: return@remember null
+        if (activeQueue.size <= 1) return@remember null
+        val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(song) }.takeIf { it >= 0 } ?: return@remember null
+        activeQueue[(currentIndex + 1) % activeQueue.size]
+            .takeUnless { it.isSameMedia(song) }
+    }
     val latestActivePlayerSong by rememberUpdatedState(activePlayerSong)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -884,8 +1073,19 @@ fun MusicApp(
         }
     }
 
-    LaunchedEffect(activePlayerSong?.stableKey) {
-        miniPlayerArtworkRotationDegrees = 0f
+    LaunchedEffect(
+        activePlayerSong?.stableKey,
+        isPlaying,
+        playerArtworkStyle,
+        isAppInForeground
+    ) {
+        artworkRotationController.sync(
+            rotationKey = activePlayerSong?.stableKey,
+            shouldRotate = activePlayerSong != null &&
+                isPlaying &&
+                isAppInForeground &&
+                playerArtworkStyle == PlayerArtworkStyle.ROTATING_DISC
+        )
     }
 
     LaunchedEffect(activePlayerSong?.coverUrl, darkTheme, artworkImageLoader) {
@@ -939,28 +1139,6 @@ fun MusicApp(
         }
     }
 
-    LaunchedEffect(activePlayerSong?.stableKey, isPlaying, miniPlayerVisible, isPlayerRoute, isAppInForeground) {
-        if (
-            activePlayerSong == null ||
-            !isPlaying ||
-            !isAppInForeground ||
-            (!miniPlayerVisible && !isPlayerRoute)
-        ) {
-            return@LaunchedEffect
-        }
-        var lastFrameNanos = 0L
-        while (isActive) {
-            withFrameNanos { frameNanos ->
-                if (lastFrameNanos != 0L) {
-                    val deltaSeconds = (frameNanos - lastFrameNanos) / 1_000_000_000f
-                    miniPlayerArtworkRotationDegrees =
-                        (miniPlayerArtworkRotationDegrees + deltaSeconds * 12f) % 360f
-                }
-                lastFrameNanos = frameNanos
-            }
-        }
-    }
-
     LaunchedEffect(
         isPlayerRoute,
         currentRoute,
@@ -1006,8 +1184,15 @@ fun MusicApp(
         }
     }
 
+    LaunchedEffect(isPlayerRoute) {
+        if (!isPlayerRoute) {
+            showPlayerCommentsOverlay = false
+        }
+    }
+
     // 从全屏播放器返回上一层，必要时退回我的页面。
     fun collapsePlayer() {
+        showPlayerCommentsOverlay = false
         isVideoFullscreen = false
         val popped = navController.popBackStack()
         if (!popped) {
@@ -1021,7 +1206,7 @@ fun MusicApp(
     }
 
     // 返回键优先级固定为先退出视频全屏，再退出播放器页，避免手势返回直接把整页收走。
-    BackHandler(enabled = isPlayerRoute) {
+    BackHandler(enabled = isPlayerRoute && !showPlayerCommentsOverlay && !isVideoFullscreen) {
         if (isVideoFullscreen) {
             isVideoFullscreen = false
         } else {
@@ -1062,6 +1247,7 @@ fun MusicApp(
     fun openPlayerFullscreen(song: Song) {
         currentSongId = song.id
         currentSongSnapshot = song
+        showPlayerCommentsOverlay = false
         playerOpenNonce += 1
         val openNonce = playerOpenNonce
         scope.launch {
@@ -1099,18 +1285,21 @@ fun MusicApp(
         val playlist = playlists.firstOrNull { it.id == playlistId }
         if (playlist != null) {
             playbackQueue = playlist.songs.distinctBy { it.stableKey }
+            restoredPlaybackQueueLocked = false
         }
     }
 
     // 用当前搜索结果刷新显式播放队列。
     fun syncPlaybackQueueWithSearchResults() {
         playbackQueue = searchState.results.distinctBy { it.stableKey }
+        restoredPlaybackQueueLocked = false
     }
 
     // 切换播放来源，并在来源变化时清空优先插队列表。
     fun updatePlaybackSource(sourcePlaylistId: Int) {
         val sourceChanged = currentSourcePlaylistId != sourcePlaylistId
         currentSourcePlaylistId = sourcePlaylistId
+        restoredPlaybackQueueLocked = false
         if (sourcePlaylistId != 0) {
             syncPlaybackQueueWithPlaylist(sourcePlaylistId)
         } else {
@@ -1225,18 +1414,24 @@ fun MusicApp(
         requestPlaybackSessionSync()
     }
 
-    fun buildVideoOnlyMediaSource(source: BiliPlayableMediaSource): MediaSource {
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+    fun buildVideoOnlyMediaSource(
+        videoUri: Uri,
+        referer: String? = null
+    ): MediaSource {
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("Mozilla/5.0")
-            .setDefaultRequestProperties(
+        if (!referer.isNullOrBlank()) {
+            httpFactory.setDefaultRequestProperties(
                 mapOf(
-                    "Referer" to source.referer,
+                    "Referer" to referer,
                     "User-Agent" to "Mozilla/5.0"
                 )
             )
+        }
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         return ProgressiveMediaSource.Factory(dataSourceFactory)
-            .createMediaSource(MediaItem.fromUri(source.videoUrl))
+            .createMediaSource(MediaItem.fromUri(videoUri))
     }
 
     fun canReusePreparedVideo(song: Song): Boolean {
@@ -1252,7 +1447,6 @@ fun MusicApp(
     ) {
         if (!isVideoPlayerPrepared || videoPlayer.mediaItemCount == 0) return
         pendingVideoCatchUp = false
-        runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
         val targetPositionMs = when {
             isResolvedPlayerPrepared -> runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
             else -> resumePositionMs
@@ -1262,6 +1456,7 @@ fun MusicApp(
             if (forceSeek || kotlin.math.abs(currentVideoPosition - targetPositionMs) > 420L) {
                 videoPlayer.seekTo(targetPositionMs.coerceAtLeast(0L))
             }
+            applyPlaybackSpeedToVideoPlayer()
             when (shouldPlay) {
                 true -> videoPlayer.play()
                 false -> videoPlayer.pause()
@@ -1278,8 +1473,7 @@ fun MusicApp(
             return
         }
         preferredPlayerContentMode = PlayerContentMode.VIDEO
-        val initialPositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
-            .getOrElse { resumePositionMs ?: (song.durationSeconds * 1000f * progress.coerceIn(0f, 1f)).toLong() }
+        val initialPositionMs = currentPlaybackPositionMs(song)
         if (canReusePreparedVideo(song)) {
             playerContentMode = PlayerContentMode.VIDEO
             playbackState = PlaybackUiState(message = currentVideoSource?.qualityLabel)
@@ -1288,22 +1482,39 @@ fun MusicApp(
             requestPlaybackSessionSync()
             return
         }
-        playerContentMode = PlayerContentMode.VIDEO
         currentVideoSource = null
         isVideoPlayerPrepared = false
         playbackState = PlaybackUiState(message = "正在解析原视频…", isBuffering = true)
         requestPlaybackSessionSync()
         scope.launch {
+            val cachedVideoUri = MediaCacheManager.cachedVideoUri(context, song.stableKey)
+            val cachedEntry = MediaCacheManager.cachedEntry(context, song.stableKey)
             runCatching {
-                BiliIntegration.resolvePlayableMediaSource(
-                    streamInfo,
-                    preferredQualityKey = preferredAudioQualityKey
-                )
-            }.onSuccess { source ->
-                if (currentSongSnapshot?.isSameMedia(song) != true || playerContentMode != PlayerContentMode.VIDEO) {
+                if (cachedVideoUri != null) {
+                    BiliPlayableMediaSource(
+                        audioUrl = "",
+                        videoUrl = cachedVideoUri.toString(),
+                        durationMillis = song.durationSeconds * 1000L,
+                        referer = "",
+                        qualityLabel = cachedEntry?.audioQualityLabel ?: playbackState.currentAudioQualityLabel ?: "本地缓存"
+                    ) to cachedVideoUri
+                } else {
+                    val source = BiliIntegration.resolvePlayableMediaSource(
+                        streamInfo,
+                        preferredQualityKey = preferredAudioQualityKey
+                    )
+                    source to Uri.parse(source.videoUrl)
+                }
+            }.onSuccess { result ->
+                if (currentSongSnapshot?.isSameMedia(song) != true) {
                     return@onSuccess
                 }
-                val videoOnlyMediaSource = buildVideoOnlyMediaSource(source)
+                val (source, targetVideoUri) = result
+                playerContentMode = PlayerContentMode.VIDEO
+                val videoOnlyMediaSource = buildVideoOnlyMediaSource(
+                    videoUri = targetVideoUri,
+                    referer = source.referer.takeIf { cachedVideoUri == null }
+                )
                 clearVideoPlaybackState(resetFullscreen = false)
                 currentVideoSource = source
                 videoPlayer.setVolume(0f)
@@ -1311,6 +1522,7 @@ fun MusicApp(
                 pendingVideoInitialSync = true
                 videoPlayer.prepare()
                 videoPlayer.seekTo(initialPositionMs.coerceAtLeast(0L))
+                applyPlaybackSpeedToVideoPlayer()
                 if (mediaPlayer.isPlaying) {
                     videoPlayer.play()
                 } else {
@@ -1324,7 +1536,6 @@ fun MusicApp(
                 resumePositionMs = initialPositionMs
                 playbackState = playbackState.copy(message = source.qualityLabel)
             }.onFailure {
-                playerContentMode = PlayerContentMode.ARTWORK
                 playbackState = playbackState.copy(message = it.message ?: "原视频解析失败")
                 resumePositionMs = initialPositionMs
                 progress = if (song.durationSeconds > 0) {
@@ -1339,18 +1550,12 @@ fun MusicApp(
 
     // 回切封面模式时只收起视频画面，不重启音频，保证声音不断。
     fun returnToArtworkMode(song: Song) {
-        val targetPositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
-            .getOrElse {
-                runCatching { videoPlayer.currentPosition }.getOrElse {
-                    resumePositionMs ?: (song.durationSeconds * 1000f * progress.coerceIn(0f, 1f)).toLong()
-                }
-            }
-            .coerceAtLeast(0L)
+        val targetPositionMs = currentPlaybackPositionMs(song, preferVideoPosition = true)
         preferredPlayerContentMode = PlayerContentMode.ARTWORK
         playerContentMode = PlayerContentMode.ARTWORK
         isVideoFullscreen = false
         pendingVideoCatchUp = false
-        runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
+        applyPlaybackSpeedToVideoPlayer()
         syncVideoPlaybackWithAudio(shouldPlay = mediaPlayer.isPlaying)
         resumePositionMs = targetPositionMs
         progress = if (song.durationSeconds > 0) {
@@ -1414,10 +1619,26 @@ fun MusicApp(
                 if (forceRefreshSource) {
                     BiliIntegration.invalidatePlayableCaches(streamInfo)
                 }
-                val source = BiliIntegration.resolvePlayableSource(
-                    streamInfo,
+                val cachedAudioUri = MediaCacheManager.cachedAudioUri(
+                    context = context,
+                    songKey = song.stableKey,
                     preferredQualityKey = preferredAudioQualityKey
                 )
+                val cachedEntry = MediaCacheManager.cachedEntry(context, song.stableKey)
+                val source = if (cachedAudioUri != null) {
+                    BiliPlayableSource(
+                        audioUrl = cachedAudioUri.toString(),
+                        durationMillis = song.durationSeconds * 1000L,
+                        referer = "",
+                        qualityLabel = cachedEntry?.audioQualityLabel ?: "本地缓存",
+                        qualityKey = cachedEntry?.audioQualityKey
+                    )
+                } else {
+                    BiliIntegration.resolvePlayableSource(
+                        streamInfo,
+                        preferredQualityKey = preferredAudioQualityKey
+                    )
+                }
                 if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
                     return@launch
                 }
@@ -1431,14 +1652,18 @@ fun MusicApp(
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
-                mediaPlayer.setDataSource(
-                    context,
-                    android.net.Uri.parse(source.audioUrl),
-                    mapOf(
-                        "Referer" to source.referer,
-                        "User-Agent" to "Mozilla/5.0"
+                if (source.referer.isBlank()) {
+                    mediaPlayer.setDataSource(context, Uri.parse(source.audioUrl))
+                } else {
+                    mediaPlayer.setDataSource(
+                        context,
+                        android.net.Uri.parse(source.audioUrl),
+                        mapOf(
+                            "Referer" to source.referer,
+                            "User-Agent" to "Mozilla/5.0"
+                        )
                     )
-                )
+                }
                 mediaPlayer.setOnPreparedListener { player ->
                     if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
                         runCatching { player.reset() }
@@ -1446,6 +1671,7 @@ fun MusicApp(
                     }
                     isResolvedPlayerPrepared = true
                     initialPositionMs?.takeIf { it > 0L }?.let { player.seekTo(it.toInt()) }
+                    applyPlaybackSpeedToAudioPlayer()
                     player.start()
                     resumePositionMs = null
                     isPlaying = true
@@ -1463,6 +1689,7 @@ fun MusicApp(
                         currentAudioQualityLabel = source.qualityLabel
                     )
                     requestPlaybackSessionSync()
+                    cacheSongMediaInBackground(song, source)
                     if (activeQueue.size > 1) {
                         val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(song) }.coerceAtLeast(0)
                         val nextCandidate = activeQueue[(currentIndex + 1) % activeQueue.size]
@@ -1530,8 +1757,9 @@ fun MusicApp(
         forceRestart: Boolean = false
     ) {
         val shouldKeepVideoMode = preferredPlayerContentMode == PlayerContentMode.VIDEO && song.streamInfo != null
+        val shouldKeepVideoFullscreen = isVideoFullscreen && shouldKeepVideoMode
         if (currentSongSnapshot?.isSameMedia(song) != true) {
-            clearVideoPlaybackState()
+            clearVideoPlaybackState(resetFullscreen = !shouldKeepVideoFullscreen)
             playerContentMode = if (shouldKeepVideoMode) {
                 PlayerContentMode.VIDEO
             } else {
@@ -1567,18 +1795,6 @@ fun MusicApp(
                 queueSnapshot.getOrNull((currentIndex + 1) % queueSnapshot.size)
                     ?.takeUnless { it.isSameMedia(song) }
                     ?.let(::add)
-                if (queueSnapshot.size > 2) {
-                    queueSnapshot.getOrNull((currentIndex + 2) % queueSnapshot.size)
-                        ?.takeUnless { candidate ->
-                            candidate.isSameMedia(song) || any { it.isSameMedia(candidate) }
-                        }
-                        ?.let(::add)
-                }
-                queueSnapshot.getOrNull((currentIndex - 1).floorMod(queueSnapshot.size))
-                    ?.takeUnless { candidate ->
-                        candidate.isSameMedia(song) || any { it.isSameMedia(candidate) }
-                    }
-                    ?.let(::add)
             }
             if (preloadCandidates.isNotEmpty()) {
                 scope.launch {
@@ -1587,12 +1803,6 @@ fun MusicApp(
                             candidate.streamInfo,
                             preferredQualityKey = preferredAudioQualityKey
                         )
-                        if (preferredPlayerContentMode == PlayerContentMode.VIDEO) {
-                            BiliIntegration.warmPlayableMediaSource(
-                                candidate.streamInfo,
-                                preferredQualityKey = preferredAudioQualityKey
-                            )
-                        }
                     }
                 }
             }
@@ -1639,10 +1849,13 @@ fun MusicApp(
             if (currentSongId != song.id) {
                 startResolvedPlayback(song)
             } else if (playbackState.isBuffering) {
-                playbackState = playbackState.copy(message = "音频正在缓冲，请稍候…")
+                if (!isResolvedPlayerPrepared) {
+                    startResolvedPlayback(song, initialPositionMs = currentPlaybackPositionMs(song))
+                } else {
+                    playbackState = playbackState.copy(message = "音频正在缓冲，请稍候…")
+                }
             } else if (mediaPlayer.isPlaying) {
-                resumePositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
-                    .getOrElse { (song.durationSeconds * progress).toLong() * 1000L }
+                resumePositionMs = currentPlaybackPositionMs(song)
                 mediaPlayer.pause()
                 isPlaying = false
                 shouldResumeAfterFocusLoss = false
@@ -1657,6 +1870,7 @@ fun MusicApp(
                     return
                 }
                 runCatching {
+                    applyPlaybackSpeedToAudioPlayer()
                     mediaPlayer.start()
                     isPlaying = true
                     if (currentVideoSource != null && isVideoPlayerPrepared) {
@@ -1679,16 +1893,24 @@ fun MusicApp(
     fun seekSong(song: Song, value: Float) {
         if (song.streamInfo != null) {
             runCatching {
-                val duration = mediaPlayer.duration
+                val duration = if (isResolvedPlayerPrepared) mediaPlayer.duration else song.durationSeconds * 1000
                 if (duration > 0) {
                     val target = (duration * value.coerceIn(0f, 1f)).toInt()
-                    mediaPlayer.seekTo(target)
-                    if (currentVideoSource != null && isVideoPlayerPrepared) {
-                        syncVideoPlaybackWithAudio(forceSeek = true)
+                    if (currentSongSnapshot?.isSameMedia(song) != true) {
+                        currentSongId = song.id
+                        currentSongSnapshot = song
+                        startResolvedPlayback(song, initialPositionMs = target.toLong())
+                    } else if (isResolvedPlayerPrepared) {
+                        mediaPlayer.seekTo(target)
+                        if (currentVideoSource != null && isVideoPlayerPrepared) {
+                            syncVideoPlaybackWithAudio(forceSeek = true)
+                        }
+                        progress = value.coerceIn(0f, 1f)
+                        resumePositionMs = target.toLong()
+                        requestPlaybackSessionSync()
+                    } else {
+                        startResolvedPlayback(song, initialPositionMs = target.toLong())
                     }
-                    progress = value.coerceIn(0f, 1f)
-                    resumePositionMs = target.toLong()
-                    requestPlaybackSessionSync()
                 }
             }
         } else {
@@ -1850,12 +2072,14 @@ fun MusicApp(
             PlaybackMode.SHUFFLE -> PlaybackMode.SINGLE_LOOP
             PlaybackMode.SINGLE_LOOP -> PlaybackMode.SEQUENCE
         }
+        preferences.edit().putString(PlaybackModePreferenceKey, playbackMode.name).apply()
         modeHintText = when (playbackMode) {
             PlaybackMode.SEQUENCE -> "已切换为顺序播放"
             PlaybackMode.SHUFFLE -> "已切换为随机播放"
             PlaybackMode.SINGLE_LOOP -> "已切换为单曲循环"
         }
         modeHintVersion += 1
+        requestPlaybackSessionSync()
     }
 
     LaunchedEffect(modeHintVersion) {
@@ -1881,6 +2105,9 @@ fun MusicApp(
 
     // 判断歌曲是否已存在于任一远程收藏夹。
     fun isSongCollected(song: Song): Boolean {
+        if (restoredFavoriteSongKey == song.stableKey) {
+            restoredFavoriteState?.let { return it }
+        }
         return playlists.any { playlist ->
             playlist.remoteMediaId != null && playlist.songs.any { it.isSameMedia(song) }
         }
@@ -2046,6 +2273,9 @@ fun MusicApp(
         CookieManager.getInstance().flush()
         playlists.clear()
         playbackQueue = emptyList()
+        restoredPlaybackQueueLocked = false
+        restoredFavoriteSongKey = null
+        restoredFavoriteState = null
         queuedPrioritySongs = emptyList()
         currentSourcePlaylistId = 0
         currentSongId = 0
@@ -2058,6 +2288,7 @@ fun MusicApp(
             .remove(PlaybackSessionSourcePreferenceKey)
             .remove(PlaybackSessionProgressPreferenceKey)
             .remove(PlaybackSessionWasPlayingPreferenceKey)
+            .remove(PlaybackSessionFavoritePreferenceKey)
             .apply()
         loginState = LoginUiState(statusText = "已退出登录")
         showMessage("已退出登录")
@@ -2341,17 +2572,41 @@ fun MusicApp(
         }
     }
 
-    // 清理封面缓存并刷新缓存占用信息。
     fun clearArtworkCache() {
-        clearCacheConfirmVisible = false
+        cacheClearConfirmTarget = null
         scope.launch {
             cacheSettingsState = cacheSettingsState.copy(isClearing = true)
             ArtworkImageLoaderProvider.clearAll(context)
-            cacheSettingsState = cacheSettingsState.copy(
-                isClearing = false,
-                currentUsageBytes = ArtworkImageLoaderProvider.cacheUsageBytes(context)
-            )
-            showMessage("缓存已清理")
+            refreshCacheState()
+            showMessage("封面缓存已清理")
+        }
+    }
+
+    fun clearMediaCache() {
+        cacheClearConfirmTarget = null
+        scope.launch {
+            cacheSettingsState = cacheSettingsState.copy(isClearing = true)
+            MediaCacheManager.clearAllMediaCache(context)
+            refreshCacheState()
+            showMessage("媒体缓存已清理")
+        }
+    }
+
+    fun removeSongCaches(songs: List<Song>) {
+        scope.launch {
+            songs.distinctBy { it.stableKey }.forEach { song ->
+                MediaCacheManager.removeSongCache(context, song.stableKey)
+            }
+            refreshCacheState()
+            showMessage("已删除 ${songs.distinctBy { it.stableKey }.size} 首歌曲缓存")
+        }
+    }
+
+    fun removeCachedEntry(entry: CachedMediaEntry) {
+        scope.launch {
+            MediaCacheManager.removeSongCache(context, entry.songKey)
+            refreshCacheState()
+            showMessage("已删除 ${entry.title} 的缓存")
         }
     }
 
@@ -2424,9 +2679,7 @@ fun MusicApp(
         preferredAudioQualityKey = option.key
         preferences.edit().putString("preferred_audio_quality_key", option.key).apply()
         dismissAudioQualitySheet()
-        val resumeFromMs = runCatching { mediaPlayer.currentPosition.toLong() }
-            .getOrElse { resumePositionMs ?: (song.durationSeconds * 1000f * progress.coerceIn(0f, 1f)).toLong() }
-            .coerceAtLeast(0L)
+        val resumeFromMs = currentPlaybackPositionMs(song)
         showMessage("已切换到${option.label}")
         if (song.streamInfo != null && currentSongSnapshot?.isSameMedia(song) == true) {
             startResolvedPlayback(
@@ -2465,6 +2718,7 @@ fun MusicApp(
                                 syncVideoPlaybackWithAudio(shouldPlay = false)
                             } else {
                                 // 视频首次 ready 时先启动播放，再让后续追帧逻辑逐步赶上音频。
+                                applyPlaybackSpeedToVideoPlayer()
                                 runCatching { videoPlayer.play() }
                             }
                         }
@@ -2524,11 +2778,11 @@ fun MusicApp(
             val videoPositionMs = runCatching { videoPlayer.currentPosition }.getOrNull() ?: break
             val driftMs = audioPositionMs - videoPositionMs
             val absoluteDriftMs = kotlin.math.abs(driftMs)
-            when {
-                absoluteDriftMs <= 220L -> {
-                    pendingVideoCatchUp = false
-                    runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
-                }
+                when {
+                    absoluteDriftMs <= 220L -> {
+                        pendingVideoCatchUp = false
+                        applyPlaybackSpeedToVideoPlayer()
+                    }
 
                 driftMs < 0L && absoluteDriftMs > 12_000L -> {
                     runCatching {
@@ -2570,7 +2824,7 @@ fun MusicApp(
             }
             delay(180)
         }
-        runCatching { videoPlayer.setPlaybackParameters(PlaybackParameters(1f)) }
+        applyPlaybackSpeedToVideoPlayer()
     }
 
     LaunchedEffect(mediaPlayer, videoPlayer, currentSongId, isPlaying, isPlayerRoute, playerContentMode) {
@@ -2626,11 +2880,15 @@ fun MusicApp(
         val restoredSourcePlaylistId = preferences.getInt(PlaybackSessionSourcePreferenceKey, 0)
         val restoredProgress = preferences.getFloat(PlaybackSessionProgressPreferenceKey, 0f).coerceIn(0f, 1f)
         val restoredWasPlaying = preferences.getBoolean(PlaybackSessionWasPlayingPreferenceKey, false)
+        val restoredFavorite = preferences.getBoolean(PlaybackSessionFavoritePreferenceKey, false)
         if (restoredSong != null) {
             currentSongSnapshot = restoredSong
             currentSongId = restoredSong.id
             playbackQueue = restoredQueue
+            restoredPlaybackQueueLocked = restoredQueue.isNotEmpty()
             currentSourcePlaylistId = restoredSourcePlaylistId
+            restoredFavoriteSongKey = restoredSong.stableKey
+            restoredFavoriteState = restoredFavorite
             progress = restoredProgress
             resumePositionMs = if (restoredSong.durationSeconds > 0) {
                 (restoredSong.durationSeconds * 1000f * restoredProgress).toLong().takeIf { it > 0L }
@@ -2642,7 +2900,15 @@ fun MusicApp(
                 playbackState = PlaybackUiState(message = "已恢复上次播放进度")
             }
             requestPlaybackSessionSync()
+            if (autoPlayLastSong && restoredSong.streamInfo != null) {
+                startResolvedPlayback(
+                    song = restoredSong,
+                    initialPositionMs = resumePositionMs,
+                    desiredPlayerContentMode = PlayerContentMode.ARTWORK
+                )
+            }
         }
+        hasAttemptedPlaybackRestore = true
     }
 
     LaunchedEffect(Unit) {
@@ -2650,6 +2916,9 @@ fun MusicApp(
             ?.onSuccess { result ->
                 replaceImportedPlaylists(result.importedPlaylists)
                 loginState = result.loginState
+                if (currentSourcePlaylistId != 0) {
+                    ensurePlaylistSongsLoaded(currentSourcePlaylistId)
+                }
             }
             ?.onFailure {
                 preferences.edit().clear().apply()
@@ -2662,20 +2931,22 @@ fun MusicApp(
     }
 
     LaunchedEffect(artworkCacheLimit) {
-        val usage = ArtworkImageLoaderProvider.cacheUsageBytes(context)
-        cacheSettingsState = cacheSettingsState.copy(
-            selectedLimit = artworkCacheLimit,
-            currentUsageBytes = usage
-        )
+        refreshCacheState()
+    }
+
+    LaunchedEffect(Unit) {
+        refreshCacheState()
     }
 
     LaunchedEffect(activePlayerSong?.stableKey, currentSourcePlaylistId, playbackQueue) {
         val song = activePlayerSong
         if (song == null) {
+            if (!hasAttemptedPlaybackRestore) return@LaunchedEffect
             preferences.edit()
                 .remove(PlaybackSessionSongPreferenceKey)
                 .remove(PlaybackSessionQueuePreferenceKey)
                 .remove(PlaybackSessionSourcePreferenceKey)
+                .remove(PlaybackSessionFavoritePreferenceKey)
                 .apply()
             return@LaunchedEffect
         }
@@ -2686,27 +2957,50 @@ fun MusicApp(
                 serializeSongs(playbackQueue.take(200))
             )
             .putInt(PlaybackSessionSourcePreferenceKey, currentSourcePlaylistId)
+            .putBoolean(PlaybackSessionFavoritePreferenceKey, isSongCollected(song))
             .apply()
     }
 
-    LaunchedEffect(
-        activePlayerSong?.stableKey,
-        isPlaying,
-        ((activePlayerSong?.durationSeconds ?: 0) * progress).toInt() / 5
-    ) {
-        preferences.edit()
-            .putFloat(PlaybackSessionProgressPreferenceKey, progress.coerceIn(0f, 1f))
-            .putBoolean(PlaybackSessionWasPlayingPreferenceKey, isPlaying)
-            .apply()
+    LaunchedEffect(activePlayerSong?.stableKey) {
+        snapshotFlow {
+            Triple(
+                activePlayerSong?.stableKey,
+                isPlaying,
+                ((activePlayerSong?.durationSeconds ?: 0) * progress).toInt() / 5
+            )
+        }.collect {
+            preferences.edit()
+                .putFloat(PlaybackSessionProgressPreferenceKey, progress.coerceIn(0f, 1f))
+                .putBoolean(PlaybackSessionWasPlayingPreferenceKey, isPlaying)
+                .apply()
+        }
     }
 
     LaunchedEffect(playlists.toList(), currentSourcePlaylistId) {
+        val activeSong = activePlayerSong
+        if (activeSong != null && restoredFavoriteSongKey == activeSong.stableKey) {
+            val remotePlaylists = playlists.filter { it.remoteMediaId != null }
+            val loadedRemotePlaylists = remotePlaylists.filter { it.isLoaded }
+            when {
+                loadedRemotePlaylists.any { playlist ->
+                    playlist.songs.any { it.isSameMedia(activeSong) }
+                } -> {
+                    restoredFavoriteState = true
+                }
+
+                remotePlaylists.isNotEmpty() && remotePlaylists.all { it.isLoaded || it.loadError != null } -> {
+                    restoredFavoriteState = false
+                }
+            }
+        }
+        if (restoredPlaybackQueueLocked) return@LaunchedEffect
         if (currentSourcePlaylistId != 0) {
             syncPlaybackQueueWithPlaylist(currentSourcePlaylistId)
         }
     }
 
     LaunchedEffect(searchState.results, currentSourcePlaylistId) {
+        if (restoredPlaybackQueueLocked) return@LaunchedEffect
         if (currentSourcePlaylistId == 0 && searchState.results.isNotEmpty()) {
             playbackQueue = searchState.results.distinctBy { it.stableKey }
         }
@@ -2809,9 +3103,9 @@ fun MusicApp(
                     searchState = searchState,
                     searchHistory = searchHistory,
                     activePlayerSong = activePlayerSong,
+                    artworkRotationController = artworkRotationController,
                     playerArtworkStyle = playerArtworkStyle,
                     playerBackgroundStyle = playerBackgroundStyle,
-                    miniPlayerArtworkRotationDegrees = miniPlayerArtworkRotationDegrees,
                     videoPlayer = videoPlayer,
                     isVideoPlayerPrepared = isVideoPlayerPrepared,
                     underlayBottomContentPadding = underlayBottomContentPadding,
@@ -2824,6 +3118,13 @@ fun MusicApp(
                     navHostBackgroundColor = navHostBackgroundColor,
                     searchState = searchState,
                     allPlayableSongs = allPlayableSongs,
+                    cachedSongBadgeKinds = cacheSettingsState.cachedEntries.associate { entry ->
+                        entry.songKey to if (entry.isComplete) {
+                            CacheBadgeKind.FULL
+                        } else {
+                            CacheBadgeKind.AUDIO_ONLY
+                        }
+                    },
                     darkTheme = darkTheme,
                     pageBottomContentPadding = pageBottomContentPadding,
                     searchScrollSnapshot = searchScrollSnapshot,
@@ -2869,6 +3170,7 @@ fun MusicApp(
                     },
                     allowAudioMixing = allowAudioMixing,
                     keepPlayerScreenOn = keepPlayerScreenOn,
+                    autoPlayLastSong = autoPlayLastSong,
                     playerArtworkStyle = playerArtworkStyle,
                     playerBackgroundStyle = playerBackgroundStyle,
                     appVersionLabel = appVersionLabel,
@@ -2877,6 +3179,7 @@ fun MusicApp(
                     isCheckingAppUpdate = appUpdateState.isChecking,
                     onToggleAudioMixing = ::updateAllowAudioMixing,
                     onToggleKeepPlayerScreenOn = ::updateKeepPlayerScreenOn,
+                    onToggleAutoPlayLastSong = ::updateAutoPlayLastSong,
                     onUpdatePlayerArtworkStyle = ::updatePlayerArtworkStyle,
                     onUpdatePlayerBackgroundStyle = ::updatePlayerBackgroundStyle,
                     onOpenAppearance = { openSettingsSubPage(RootScreen.SettingsAppearance.route) },
@@ -2890,7 +3193,11 @@ fun MusicApp(
                     onRestoreAllPlaylists = ::restoreAllPlaylists,
                     cacheSettingsState = cacheSettingsState,
                     onSelectArtworkCacheLimit = ::updateArtworkCacheLimit,
-                    onRequestClearCache = { clearCacheConfirmVisible = true },
+                    onToggleAutoCacheFavorites = ::updateAutoCacheFavorites,
+                    onToggleCacheAudioOnly = ::updateCacheAudioOnly,
+                    onRequestClearArtworkCache = { cacheClearConfirmTarget = CacheClearTarget.ARTWORK },
+                    onRequestClearMediaCache = { cacheClearConfirmTarget = CacheClearTarget.MEDIA },
+                    onDeleteCachedEntry = ::removeCachedEntry,
                     currentPlayingSong = activePlayerSong,
                     playlistDetailScrollSnapshot = playlistDetailScrollSnapshot,
                     onPlaylistDetailScrollSnapshotChange = { snapshot ->
@@ -2919,19 +3226,24 @@ fun MusicApp(
                         requestBatchPlaylistAction(playlist, songs, BatchPlaylistAction.MOVE)
                     },
                     onPlaylistBatchRemove = ::removeSongsFromPlaylist,
+                    onPlaylistBatchDeleteCache = { _, songs -> removeSongCaches(songs) },
                     currentSongId = currentSongId,
                     currentSongSnapshot = currentSongSnapshot,
+                    artworkRotationController = artworkRotationController,
                     playbackMode = playbackMode,
                     playerContentMode = playerContentMode,
-                    progress = progress,
-                    isPlaying = isPlaying,
+                    progressState = progressState,
+                    isPlayingState = isPlayingState,
                     currentChapters = currentChapters,
                     chaptersLoading = chaptersLoading,
                     currentAudioQualityLabel = playbackState.currentAudioQualityLabel,
+                    currentPlaybackSpeed = playbackSpeed,
+                    playbackSpeedPitchFollowsSpeed = playbackSpeedPitchFollowsSpeed,
                     audioQualityOptions = audioQualityOptions,
                     audioQualityOptionsLoading = audioQualityOptionsLoading,
                     displayPlayQueue = displayPlayQueue,
-                    miniPlayerArtworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                    previousQueuePreviewSong = previousQueuePreviewSong,
+                    nextQueuePreviewSong = nextQueuePreviewSong,
                     videoPlayer = videoPlayer,
                     isVideoPlayerPrepared = isVideoPlayerPrepared,
                     isVideoFullscreen = isVideoFullscreen,
@@ -2941,6 +3253,7 @@ fun MusicApp(
                         currentSongSnapshot = song
                     },
                     onPlayerBack = { song ->
+                        showPlayerCommentsOverlay = false
                         currentSongSnapshot = song
                         collapsePlayer()
                     },
@@ -2949,24 +3262,36 @@ fun MusicApp(
                         isVideoFullscreen = !isVideoFullscreen
                     },
                     onPlayerSelectChapter = ::jumpToChapter,
-                    onPlayerSelectQueueSong = ::playSong,
+                    onPlayerSelectQueueSong = { song ->
+                        showPlayerCommentsOverlay = false
+                        playSong(song)
+                    },
+                    showPlayerCommentsOverlay = showPlayerCommentsOverlay,
+                    onDismissPlayerComments = { showPlayerCommentsOverlay = false },
                     onOpenPlayerComments = { song ->
                         val streamInfo = song.streamInfo
                         if (streamInfo == null) {
                             showMessage("当前歌曲没有可查看的评论区")
                         } else {
-                            transitionUnderlay = currentTransitionUnderlay()
-                            navController.navigate(RootScreen.PlayerComments.create(song.id))
+                            showPlayerCommentsOverlay = true
                         }
                     },
                     onOpenAudioQualitySheet = ::openAudioQualitySheet,
                     onDismissAudioQualitySheet = ::dismissAudioQualitySheet,
                     onSelectAudioQuality = ::applyAudioQualityOption,
+                    onUpdatePlaybackSpeed = ::updatePlaybackSpeed,
+                    onTogglePlaybackSpeedPitchMode = ::updatePlaybackSpeedPitchMode,
                     onPlayerToggleFavorite = ::togglePlayerFavorite,
                     onPlayerProgressChange = ::seekSong,
                     onPlayerPlayPause = ::togglePlayback,
-                    onPlayerPrev = ::playPreviousSong,
-                    onPlayerNext = ::playNextSong,
+                    onPlayerPrev = { song ->
+                        showPlayerCommentsOverlay = false
+                        playPreviousSong(song)
+                    },
+                    onPlayerNext = { song ->
+                        showPlayerCommentsOverlay = false
+                        playNextSong(song)
+                    },
                     onPlayerTogglePlaybackMode = ::cyclePlaybackMode
                 )
 
@@ -2976,8 +3301,9 @@ fun MusicApp(
                     navController = navController,
                     tabs = tabs,
                     darkTheme = darkTheme,
-                    isPlaying = isPlaying,
-                    miniPlayerArtworkRotationDegrees = miniPlayerArtworkRotationDegrees,
+                    artworkRotationController = artworkRotationController,
+                    playerArtworkStyle = playerArtworkStyle,
+                    isPlayingState = isPlayingState,
                     onOpenPlayer = ::navigateToPlayerSong,
                     onPlayPause = ::togglePlayback,
                     onNext = ::playNextSong
@@ -3000,7 +3326,7 @@ fun MusicApp(
                 hiddenPlaylistIds = hiddenPlaylistIds,
                 darkTheme = darkTheme,
                 appUpdateState = appUpdateState,
-                clearCacheConfirmVisible = clearCacheConfirmVisible,
+                cacheClearConfirmTarget = cacheClearConfirmTarget,
                 logoutConfirmVisible = logoutConfirmVisible,
                 syncFavoritesConfirmVisible = syncFavoritesConfirmVisible,
                 onDismissAppUpdateDialog = ::dismissAppUpdateDialog,
@@ -3010,8 +3336,9 @@ fun MusicApp(
                 onToggleFavoritePlaylist = ::toggleFavoritePlaylist,
                 onDismissBatchAction = { batchPlaylistActionState = null },
                 onSelectBatchPlaylist = ::executeBatchPlaylistAction,
-                onDismissClearCache = { clearCacheConfirmVisible = false },
-                onConfirmClearCache = ::clearArtworkCache,
+                onDismissClearCache = { cacheClearConfirmTarget = null },
+                onConfirmClearArtworkCache = ::clearArtworkCache,
+                onConfirmClearMediaCache = ::clearMediaCache,
                 onDismissLogoutConfirm = { logoutConfirmVisible = false },
                 onConfirmLogout = {
                     logoutConfirmVisible = false

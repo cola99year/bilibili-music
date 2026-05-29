@@ -11,7 +11,8 @@ internal data class TransitionUnderlay(
 
 internal enum class BatchPlaylistAction {
     COPY,
-    MOVE
+    MOVE,
+    DELETE_CACHE
 }
 
 internal data class BatchPlaylistActionState(
@@ -19,6 +20,16 @@ internal data class BatchPlaylistActionState(
     val songs: List<Song>,
     val action: BatchPlaylistAction
 )
+
+enum class CacheBadgeKind {
+    AUDIO_ONLY,
+    FULL
+}
+
+internal enum class CacheClearTarget {
+    ARTWORK,
+    MEDIA
+}
 
 data class ListScrollSnapshot(
     val firstVisibleItemIndex: Int = 0,

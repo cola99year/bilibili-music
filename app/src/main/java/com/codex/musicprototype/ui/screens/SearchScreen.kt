@@ -48,6 +48,7 @@ import com.codex.musicprototype.ui.theme.Pink500
 fun SearchPage(
     searchState: SearchUiState,
     favorites: Set<String>,
+    cachedSongBadgeKinds: Map<String, CacheBadgeKind> = emptyMap(),
     darkTheme: Boolean,
     bottomContentPadding: Dp = 0.dp,
     initialScrollSnapshot: ListScrollSnapshot = ListScrollSnapshot(),
@@ -160,6 +161,7 @@ fun SearchPage(
                             song = song,
                             darkTheme = darkTheme,
                             isFavorite = favorites.contains(song.stableKey),
+                            cacheBadgeKind = cachedSongBadgeKinds[song.stableKey],
                             onClick = { onPlaySong(song) },
                             onToggleFavorite = { onToggleFavorite(song.id) }
                         )

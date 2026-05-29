@@ -1,12 +1,28 @@
 package com.codex.musicprototype
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.media.AudioManager
+import android.content.res.Configuration
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,13 +35,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +59,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -58,9 +78,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -69,12 +92,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
@@ -86,13 +111,17 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
@@ -127,26 +156,65 @@ private val CollapseArrowIcon: ImageVector by lazy {
     }.build()
 }
 
+private enum class FullscreenVideoOverlayState {
+    HIDDEN,
+    FULLSCREEN,
+    AWAITING_INLINE_TARGET
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun createTexturePlayerView(
+    context: android.content.Context,
+    player: Player,
+    resizeMode: Int
+): PlayerView {
+    return PlayerView(context).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        setPlayer(player)
+        setUseController(false)
+        setResizeMode(resizeMode)
+        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+        setKeepContentOnPlayerReset(true)
+        useArtwork = false
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerPage(
+internal fun PlayerPage(
     song: Song,
-    progress: Float,
-    isPlaying: Boolean,
+    progressState: State<Float>,
+    isPlayingState: State<Boolean>,
     isFavorite: Boolean,
+    cacheBadgeKind: CacheBadgeKind? = null,
+    artworkRotationController: ArtworkRotationController,
     playbackMode: PlaybackMode,
     playerContentMode: PlayerContentMode,
     artworkStyle: PlayerArtworkStyle,
     backgroundStyle: PlayerBackgroundStyle,
-    artworkRotationDegrees: Float,
     darkTheme: Boolean,
     videoPlayer: Player? = null,
     isVideoAvailable: Boolean = false,
     isVideoFullscreen: Boolean = false,
+    previousQueueSong: Song? = null,
+    nextQueueSong: Song? = null,
+    showVideoArtworkPlaceholder: Boolean = true,
+    showCommentsOverlay: Boolean = false,
     onBack: () -> Unit,
     chapters: List<BiliChapter>,
     chaptersLoading: Boolean,
     currentAudioQualityLabel: String?,
+    currentPlaybackSpeed: Float,
+    playbackSpeedPitchFollowsSpeed: Boolean,
     audioQualityOptions: List<BiliAudioQualityOption>,
     audioQualityOptionsLoading: Boolean,
     playQueue: List<Song>,
@@ -155,9 +223,12 @@ fun PlayerPage(
     onSelectChapter: (BiliChapter) -> Unit,
     onSelectQueueSong: (Song) -> Unit,
     onOpenComments: () -> Unit,
+    onDismissComments: () -> Unit,
     onOpenAudioQualitySheet: () -> Unit,
     onDismissAudioQualitySheet: () -> Unit,
     onSelectAudioQuality: (BiliAudioQualityOption) -> Unit,
+    onUpdatePlaybackSpeed: (Float) -> Unit,
+    onTogglePlaybackSpeedPitchMode: (Boolean) -> Unit,
     onToggleFavorite: () -> Unit,
     onProgressChange: (Float) -> Unit,
     onPlayPause: () -> Unit,
@@ -165,9 +236,7 @@ fun PlayerPage(
     onNext: () -> Unit,
     onTogglePlaybackMode: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
-    val elapsed = (song.durationSeconds * progress).toInt()
+    val playerScope = rememberCoroutineScope()
     val artworkPalette = rememberPlayerArtworkPalette(song.coverUrl, darkTheme)
     val backgroundTop by animateColorAsState(
         targetValue = artworkPalette.backgroundTop,
@@ -238,6 +307,62 @@ fun PlayerPage(
     var showChapterSheet by remember(song.stableKey) { mutableStateOf(false) }
     var showQueueSheet by remember(song.stableKey) { mutableStateOf(false) }
     var showAudioQualitySheet by remember(song.stableKey) { mutableStateOf(false) }
+    var showPlaybackSpeedSheet by remember(song.stableKey) { mutableStateOf(false) }
+    val configuration = LocalConfiguration.current
+    val isLandscapeOrientation = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var fullscreenOverlayState by remember(song.stableKey) {
+        mutableStateOf(
+            if (isVideoFullscreen) {
+                FullscreenVideoOverlayState.FULLSCREEN
+            } else {
+                FullscreenVideoOverlayState.HIDDEN
+            }
+        )
+    }
+    val showInlineVideoPlayer = !isVideoFullscreen &&
+        fullscreenOverlayState == FullscreenVideoOverlayState.HIDDEN
+    LaunchedEffect(isVideoFullscreen) {
+        if (isVideoFullscreen) {
+            fullscreenOverlayState = FullscreenVideoOverlayState.FULLSCREEN
+        } else if (fullscreenOverlayState == FullscreenVideoOverlayState.FULLSCREEN) {
+            fullscreenOverlayState = FullscreenVideoOverlayState.HIDDEN
+        }
+    }
+
+    LaunchedEffect(
+        isVideoFullscreen,
+        isLandscapeOrientation,
+        fullscreenOverlayState
+    ) {
+        if (
+            fullscreenOverlayState != FullscreenVideoOverlayState.AWAITING_INLINE_TARGET ||
+            isVideoFullscreen ||
+            isLandscapeOrientation
+        ) {
+            return@LaunchedEffect
+        }
+        fullscreenOverlayState = FullscreenVideoOverlayState.HIDDEN
+    }
+
+    fun dismissFullscreenVideoOverlay() {
+        if (!isVideoFullscreen || fullscreenOverlayState == FullscreenVideoOverlayState.AWAITING_INLINE_TARGET) {
+            return
+        }
+        fullscreenOverlayState = FullscreenVideoOverlayState.AWAITING_INLINE_TARGET
+        playerScope.launch {
+            onToggleVideoFullscreen()
+        }
+    }
+
+    BackHandler {
+        if (showCommentsOverlay) {
+            onDismissComments()
+        } else if (isVideoFullscreen) {
+            dismissFullscreenVideoOverlay()
+        } else {
+            onBack()
+        }
+    }
 
     LaunchedEffect(song.title, titleOverflow, titleScrollState.maxValue) {
         if (!titleOverflow) {
@@ -342,7 +467,17 @@ fun PlayerPage(
                         tint = primaryContentColor
                     )
                 }
-                Spacer(modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CurrentChapterTitleText(
+                        chapters = chapters,
+                        durationSeconds = song.durationSeconds,
+                        progressState = progressState,
+                        color = secondaryContentColor,
+                    )
+                }
                 IconButton(onClick = { showChapterSheet = true }) {
                     Icon(
                         Icons.Default.Menu,
@@ -367,7 +502,8 @@ fun PlayerPage(
                 song = song,
                 darkTheme = darkTheme,
                 artworkStyle = artworkStyle,
-                artworkRotationDegrees = artworkRotationDegrees,
+                artworkRotationController = artworkRotationController,
+                isPlayingState = isPlayingState,
                 coverSize = coverSize,
                 compactWindow = compactWindow,
                 sectionSpacing = sectionSpacing,
@@ -375,13 +511,20 @@ fun PlayerPage(
                 titleLineHeight = titleLineHeight,
                 primaryContentColor = primaryContentColor,
                 secondaryContentColor = secondaryContentColor,
+                cacheBadgeKind = cacheBadgeKind,
                 playerContentMode = playerContentMode,
+                previousQueueSong = previousQueueSong,
+                nextQueueSong = nextQueueSong,
                 videoPlayer = videoPlayer,
                 isVideoAvailable = isVideoAvailable,
                 isVideoFullscreen = isVideoFullscreen,
+                showInlineVideoPlayer = showInlineVideoPlayer,
+                showVideoArtworkPlaceholder = showVideoArtworkPlaceholder,
                 titleScrollState = titleScrollState,
                 onTitleOverflowChange = { titleOverflow = it },
                 onTogglePlayerContentMode = onTogglePlayerContentMode,
+                onSwipeToPreviousSong = { previousQueueSong?.let(onSelectQueueSong) },
+                onSwipeToNextSong = { nextQueueSong?.let(onSelectQueueSong) },
                 onToggleVideoFullscreen = onToggleVideoFullscreen
             )
 
@@ -390,6 +533,13 @@ fun PlayerPage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
+                IconButton(onClick = { showPlaybackSpeedSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Speed,
+                        contentDescription = "调整播放速度",
+                        tint = if (currentPlaybackSpeed != 1f) primaryContentColor else secondaryContentColor
+                    )
+                }
                 IconButton(
                     onClick = {
                         showAudioQualitySheet = true
@@ -417,122 +567,47 @@ fun PlayerPage(
                     )
                 }
             }
-            Box(modifier = Modifier.fillMaxWidth()) {
-                val progressInteractionSource = remember { MutableInteractionSource() }
-                Slider(
-                    value = progress.coerceIn(0f, 1f),
-                    onValueChange = onProgressChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    interactionSource = progressInteractionSource,
-                    thumb = {
-                        MinimalSliderThumb(
-                            color = progressTrackColor,
-                            interactionSource = progressInteractionSource
-                        )
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = progressTrackColor,
-                        activeTrackColor = progressTrackColor,
-                        inactiveTrackColor = progressInactiveColor
-                    )
-                )
-                ChapterMarkersOverlay(
-                    chapters = chapters,
-                    durationSeconds = song.durationSeconds,
-                    markerColor = progressTrackColor.copy(alpha = 0.94f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = formatTime(elapsed),
-                    color = progressTimeColor,
-                    fontSize = 12.sp
-                )
-                Text(
-                    text = formatTime(song.durationSeconds),
-                    color = progressTimeColor,
-                    fontSize = 12.sp
-                )
-            }
+            PlayerProgressSection(
+                durationSeconds = song.durationSeconds,
+                chapters = chapters,
+                progressState = progressState,
+                progressTrackColor = progressTrackColor,
+                progressInactiveColor = progressInactiveColor,
+                progressTimeColor = progressTimeColor,
+                onProgressChange = onProgressChange
+            )
             Spacer(modifier = Modifier.height(if (compactWindow) 8.dp else 12.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(controlRowHeight),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    SecondaryControl(
-                        icon = when (playbackMode) {
-                            PlaybackMode.SEQUENCE -> Icons.Default.Repeat
-                            PlaybackMode.SHUFFLE -> Icons.Default.Shuffle
-                            PlaybackMode.SINGLE_LOOP -> Icons.Default.RepeatOne
-                        },
-                        darkTheme = darkTheme,
-                        buttonSize = secondaryButtonSize,
-                        iconSize = secondaryIconSize,
-                        tint = secondaryContentColor,
-                        onClick = onTogglePlaybackMode
-                    )
-                }
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    SecondaryControl(
-                        icon = Icons.Default.SkipPrevious,
-                        darkTheme = darkTheme,
-                        buttonSize = skipButtonSize,
-                        iconSize = skipIconSize,
-                        tint = secondaryContentColor,
-                        onClick = onPrev
-                    )
-                }
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    PrimaryControl(
-                        icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        containerColor = primaryControlContainerColor,
-                        shadowColor = primaryControlShadowColor,
-                        iconTint = primaryControlIconTint,
-                        onClick = onPlayPause
-                    )
-                }
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    SecondaryControl(
-                        icon = Icons.Default.SkipNext,
-                        darkTheme = darkTheme,
-                        buttonSize = skipButtonSize,
-                        iconSize = skipIconSize,
-                        tint = secondaryContentColor,
-                        onClick = onNext
-                    )
-                }
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier.size(secondaryButtonSize)
-                    ) {
-                        Icon(
-                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "管理 B 站收藏夹",
-                            tint = favoriteTint,
-                            modifier = Modifier.size(if (compactWindow) 28.dp else 30.dp)
-                        )
-                    }
-                }
-            }
+            PlayerPlaybackControlsRow(
+                playbackMode = playbackMode,
+                isPlayingState = isPlayingState,
+                darkTheme = darkTheme,
+                compactWindow = compactWindow,
+                controlRowHeight = controlRowHeight,
+                secondaryButtonSize = secondaryButtonSize,
+                secondaryIconSize = secondaryIconSize,
+                skipButtonSize = skipButtonSize,
+                skipIconSize = skipIconSize,
+                secondaryContentColor = secondaryContentColor,
+                primaryControlContainerColor = primaryControlContainerColor,
+                primaryControlShadowColor = primaryControlShadowColor,
+                primaryControlIconTint = primaryControlIconTint,
+                isFavorite = isFavorite,
+                favoriteTint = favoriteTint,
+                onTogglePlaybackMode = onTogglePlaybackMode,
+                onPrev = onPrev,
+                onPlayPause = onPlayPause,
+                onNext = onNext,
+                onToggleFavorite = onToggleFavorite
+            )
         }
     }
 
     if (showChapterSheet) {
-        ChapterBottomSheet(
+        ChapterBottomSheetHost(
             chapters = chapters,
             chaptersLoading = chaptersLoading,
-            currentPositionMillis = elapsed * 1000L,
+            durationSeconds = song.durationSeconds,
+            progressState = progressState,
             primaryContentColor = sheetPrimaryContentColor,
             secondaryContentColor = sheetSecondaryContentColor,
             accentColor = sheetAccentColor,
@@ -584,12 +659,270 @@ fun PlayerPage(
         )
     }
 
-    if (playerContentMode == PlayerContentMode.VIDEO && isVideoFullscreen) {
-        FullscreenVideoOverlay(
-            player = videoPlayer,
-            onToggleVideoFullscreen = onToggleVideoFullscreen
+    if (showPlaybackSpeedSheet) {
+        PlaybackSpeedBottomSheet(
+            currentPlaybackSpeed = currentPlaybackSpeed,
+            playbackSpeedPitchFollowsSpeed = playbackSpeedPitchFollowsSpeed,
+            primaryContentColor = sheetPrimaryContentColor,
+            secondaryContentColor = sheetSecondaryContentColor,
+            accentColor = sheetAccentColor,
+            sheetContainerColor = sheetContainerColor,
+            onDismiss = { showPlaybackSpeedSheet = false },
+            onTogglePitchMode = onTogglePlaybackSpeedPitchMode,
+            onSelectSpeed = { speed ->
+                showPlaybackSpeedSheet = false
+                onUpdatePlaybackSpeed(speed)
+            }
         )
     }
+
+    if (
+        playerContentMode == PlayerContentMode.VIDEO &&
+        fullscreenOverlayState != FullscreenVideoOverlayState.HIDDEN
+    ) {
+        FullscreenVideoOverlay(
+            state = fullscreenOverlayState,
+            player = videoPlayer,
+            isPlayingState = isPlayingState,
+            progressState = progressState,
+            durationSeconds = song.durationSeconds,
+            onToggleVideoFullscreen = ::dismissFullscreenVideoOverlay,
+            onSeekToProgress = onProgressChange,
+            onPlayPause = onPlayPause,
+            onPrev = onPrev,
+            onNext = onNext
+        )
+    }
+
+    PlayerCommentsOverlay(
+        visible = showCommentsOverlay,
+        song = song,
+        darkTheme = darkTheme,
+        panelContainerColor = blendColors(
+            sheetContainerColor,
+            if (darkTheme) Color.Black else Color.White,
+            if (darkTheme) 0.34f else 0.08f
+        ),
+        primaryContentColor = sheetPrimaryContentColor,
+        secondaryContentColor = sheetSecondaryContentColor,
+        accentColor = sheetAccentColor,
+        onDismiss = onDismissComments
+    )
+}
+
+@Composable
+private fun CurrentChapterTitleText(
+    chapters: List<BiliChapter>,
+    durationSeconds: Int,
+    progressState: State<Float>,
+    color: Color
+) {
+    val progress by progressState
+    val currentPositionMillis = (durationSeconds * progress.coerceIn(0f, 1f) * 1000f).toLong()
+    val currentChapterTitle = remember(chapters, currentPositionMillis) {
+        chapters.firstOrNull { chapter ->
+            currentPositionMillis >= chapter.startMillis &&
+                (chapter.endMillis == null || currentPositionMillis < chapter.endMillis)
+        }?.title.orEmpty()
+    }
+    Text(
+        text = currentChapterTitle,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerProgressSection(
+    durationSeconds: Int,
+    chapters: List<BiliChapter>,
+    progressState: State<Float>,
+    progressTrackColor: Color,
+    progressInactiveColor: Color,
+    progressTimeColor: Color,
+    onProgressChange: (Float) -> Unit
+) {
+    val progress by progressState
+    Box(modifier = Modifier.fillMaxWidth()) {
+        val progressInteractionSource = remember { MutableInteractionSource() }
+        Slider(
+            value = progress.coerceIn(0f, 1f),
+            onValueChange = onProgressChange,
+            modifier = Modifier.fillMaxWidth(),
+            interactionSource = progressInteractionSource,
+            thumb = {
+                MinimalSliderThumb(
+                    color = progressTrackColor,
+                    interactionSource = progressInteractionSource
+                )
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = progressTrackColor,
+                activeTrackColor = progressTrackColor,
+                inactiveTrackColor = progressInactiveColor
+            )
+        )
+        ChapterMarkersOverlay(
+            chapters = chapters,
+            durationSeconds = durationSeconds,
+            markerColor = progressTrackColor.copy(alpha = 0.94f),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+        )
+    }
+    PlayerProgressTimeRow(
+        durationSeconds = durationSeconds,
+        progressState = progressState,
+        progressTimeColor = progressTimeColor
+    )
+}
+
+@Composable
+private fun PlayerProgressTimeRow(
+    durationSeconds: Int,
+    progressState: State<Float>,
+    progressTimeColor: Color
+) {
+    val progress by progressState
+    val elapsedSeconds = (durationSeconds * progress.coerceIn(0f, 1f)).toInt()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = formatTime(elapsedSeconds),
+            color = progressTimeColor,
+            fontSize = 12.sp
+        )
+        Text(
+            text = formatTime(durationSeconds),
+            color = progressTimeColor,
+            fontSize = 12.sp
+        )
+    }
+}
+
+@Composable
+private fun PlayerPlaybackControlsRow(
+    playbackMode: PlaybackMode,
+    isPlayingState: State<Boolean>,
+    darkTheme: Boolean,
+    compactWindow: Boolean,
+    controlRowHeight: Dp,
+    secondaryButtonSize: Dp,
+    secondaryIconSize: Dp,
+    skipButtonSize: Dp,
+    skipIconSize: Dp,
+    secondaryContentColor: Color,
+    primaryControlContainerColor: Color,
+    primaryControlShadowColor: Color,
+    primaryControlIconTint: Color,
+    isFavorite: Boolean,
+    favoriteTint: Color,
+    onTogglePlaybackMode: () -> Unit,
+    onPrev: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
+    val isPlaying by isPlayingState
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(controlRowHeight),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            SecondaryControl(
+                icon = when (playbackMode) {
+                    PlaybackMode.SEQUENCE -> Icons.Default.Repeat
+                    PlaybackMode.SHUFFLE -> Icons.Default.Shuffle
+                    PlaybackMode.SINGLE_LOOP -> Icons.Default.RepeatOne
+                },
+                darkTheme = darkTheme,
+                buttonSize = secondaryButtonSize,
+                iconSize = secondaryIconSize,
+                tint = secondaryContentColor,
+                onClick = onTogglePlaybackMode
+            )
+        }
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            SecondaryControl(
+                icon = Icons.Default.SkipPrevious,
+                darkTheme = darkTheme,
+                buttonSize = skipButtonSize,
+                iconSize = skipIconSize,
+                tint = secondaryContentColor,
+                onClick = onPrev
+            )
+        }
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            PrimaryControl(
+                icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                containerColor = primaryControlContainerColor,
+                shadowColor = primaryControlShadowColor,
+                iconTint = primaryControlIconTint,
+                onClick = onPlayPause
+            )
+        }
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            SecondaryControl(
+                icon = Icons.Default.SkipNext,
+                darkTheme = darkTheme,
+                buttonSize = skipButtonSize,
+                iconSize = skipIconSize,
+                tint = secondaryContentColor,
+                onClick = onNext
+            )
+        }
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(secondaryButtonSize)
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "管理 B 站收藏夹",
+                    tint = favoriteTint,
+                    modifier = Modifier.size(if (compactWindow) 28.dp else 30.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChapterBottomSheetHost(
+    chapters: List<BiliChapter>,
+    chaptersLoading: Boolean,
+    durationSeconds: Int,
+    progressState: State<Float>,
+    primaryContentColor: Color,
+    secondaryContentColor: Color,
+    accentColor: Color,
+    sheetContainerColor: Color,
+    darkTheme: Boolean,
+    onDismiss: () -> Unit,
+    onSelectChapter: (BiliChapter) -> Unit
+) {
+    val progress by progressState
+    val currentPositionMillis = (durationSeconds * progress.coerceIn(0f, 1f) * 1000f).toLong()
+    ChapterBottomSheet(
+        chapters = chapters,
+        chaptersLoading = chaptersLoading,
+        currentPositionMillis = currentPositionMillis,
+        primaryContentColor = primaryContentColor,
+        secondaryContentColor = secondaryContentColor,
+        accentColor = accentColor,
+        sheetContainerColor = sheetContainerColor,
+        darkTheme = darkTheme,
+        onDismiss = onDismiss,
+        onSelectChapter = onSelectChapter
+    )
 }
 
 @Composable
@@ -598,7 +931,8 @@ private fun PlayerTopSection(
     song: Song,
     darkTheme: Boolean,
     artworkStyle: PlayerArtworkStyle,
-    artworkRotationDegrees: Float,
+    artworkRotationController: ArtworkRotationController,
+    isPlayingState: State<Boolean>,
     coverSize: Dp,
     compactWindow: Boolean,
     sectionSpacing: Dp,
@@ -607,12 +941,19 @@ private fun PlayerTopSection(
     primaryContentColor: Color,
     secondaryContentColor: Color,
     playerContentMode: PlayerContentMode,
+    cacheBadgeKind: CacheBadgeKind?,
+    previousQueueSong: Song?,
+    nextQueueSong: Song?,
     videoPlayer: Player?,
     isVideoAvailable: Boolean,
     isVideoFullscreen: Boolean,
+    showInlineVideoPlayer: Boolean,
+    showVideoArtworkPlaceholder: Boolean,
     titleScrollState: androidx.compose.foundation.ScrollState,
     onTitleOverflowChange: (Boolean) -> Unit,
     onTogglePlayerContentMode: () -> Unit,
+    onSwipeToPreviousSong: () -> Unit,
+    onSwipeToNextSong: () -> Unit,
     onToggleVideoFullscreen: () -> Unit
 ) {
     val contentToggleInteractionSource = remember { MutableInteractionSource() }
@@ -651,13 +992,18 @@ private fun PlayerTopSection(
         ) {
             when (playerContentMode) {
                 PlayerContentMode.ARTWORK -> {
-                    PlayerArtworkHero(
+                    SwipeableArtworkHero(
                         song = song,
+                        previousSong = previousQueueSong,
+                        nextSong = nextQueueSong,
                         darkTheme = darkTheme,
                         artworkStyle = artworkStyle,
-                        artworkRotationDegrees = artworkRotationDegrees,
+                        artworkRotationController = artworkRotationController,
+                        isPlayingState = isPlayingState,
                         coverSize = coverSize,
-                        modifier = Modifier.align(Alignment.Center)
+                        modifier = Modifier.align(Alignment.Center),
+                        onSwipePrev = onSwipeToPreviousSong,
+                        onSwipeNext = onSwipeToNextSong
                     )
                 }
 
@@ -667,6 +1013,8 @@ private fun PlayerTopSection(
                     darkTheme = darkTheme,
                     isVideoAvailable = isVideoAvailable,
                     isVideoFullscreen = isVideoFullscreen,
+                    showInlineVideoPlayer = showInlineVideoPlayer,
+                    showArtworkPlaceholder = showVideoArtworkPlaceholder,
                     coverSize = coverSize,
                     showFullscreenButton = showVideoPanelActions,
                     onVideoFocus = { showVideoPanelActions = true },
@@ -706,16 +1054,255 @@ private fun PlayerTopSection(
                 )
             }
             Spacer(modifier = Modifier.height(metadataSpacing))
-            Text(
-                text = song.artist,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                style = MaterialTheme.typography.titleMedium,
-                color = secondaryContentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = song.artist,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = secondaryContentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (cacheBadgeKind != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    CachedMediaBadge(darkTheme = darkTheme, kind = cacheBadgeKind)
+                }
+            }
             Spacer(modifier = Modifier.height(metadataBottomPadding))
         }
+    }
+}
+
+@Composable
+private fun SwipeableArtworkHero(
+    song: Song,
+    previousSong: Song?,
+    nextSong: Song?,
+    darkTheme: Boolean,
+    artworkStyle: PlayerArtworkStyle,
+    artworkRotationController: ArtworkRotationController,
+    isPlayingState: State<Boolean>,
+    coverSize: Dp,
+    modifier: Modifier = Modifier,
+    onSwipePrev: () -> Unit,
+    onSwipeNext: () -> Unit
+) {
+    if (previousSong == null && nextSong == null) {
+        PlayerArtworkHero(
+            song = song,
+            darkTheme = darkTheme,
+            artworkStyle = artworkStyle,
+            artworkRotationController = artworkRotationController,
+            playbackActiveState = isPlayingState,
+            coverSize = coverSize,
+            modifier = modifier
+        )
+        return
+    }
+
+    val density = LocalDensity.current
+    val heroScope = rememberCoroutineScope()
+    val latestOnSwipePrev by rememberUpdatedState(onSwipePrev)
+    val latestOnSwipeNext by rememberUpdatedState(onSwipeNext)
+    val animatedOffsetPx = remember { Animatable(0f) }
+    var dragOffsetPx by remember { mutableStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var committedSwipeDirection by remember { mutableIntStateOf(0) }
+    var dragStartedAtMs by remember { mutableStateOf(0L) }
+    var totalDragDistancePx by remember { mutableStateOf(0f) }
+    var frozenPreviousSong by remember { mutableStateOf<Song?>(null) }
+    var frozenNextSong by remember { mutableStateOf<Song?>(null) }
+    val itemSpacing = coverSize * 1.08f
+    val itemSpacingPx = with(density) { itemSpacing.toPx() }
+    val coverHalfPx = with(density) { coverSize.toPx() / 2f }
+    val swipeThresholdPx = (itemSpacingPx - coverHalfPx).coerceAtLeast(coverHalfPx * 0.2f)
+    val quickSwipeMinOffsetPx = coverHalfPx * 0.28f
+    val quickSwipeMaxDurationMs = 180L
+    val visibleOffsetPx = if (isDragging) dragOffsetPx else animatedOffsetPx.value
+    val displayPreviousSong = if (committedSwipeDirection != 0) frozenPreviousSong else previousSong
+    val displayNextSong = if (committedSwipeDirection != 0) frozenNextSong else nextSong
+    val currentArtworkAlpha = (1f - (kotlin.math.abs(visibleOffsetPx) / itemSpacingPx)).coerceIn(0f, 1f)
+
+    LaunchedEffect(song.stableKey) {
+        isDragging = false
+        dragOffsetPx = 0f
+        committedSwipeDirection = 0
+        dragStartedAtMs = 0L
+        totalDragDistancePx = 0f
+        frozenPreviousSong = null
+        frozenNextSong = null
+        animatedOffsetPx.snapTo(0f)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(song.stableKey, previousSong?.stableKey, nextSong?.stableKey, committedSwipeDirection) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (committedSwipeDirection != 0) {
+                            change.consume()
+                            return@detectHorizontalDragGestures
+                        }
+                        change.consume()
+                        if (!isDragging) {
+                            heroScope.launch {
+                                animatedOffsetPx.stop()
+                            }
+                            dragStartedAtMs = System.currentTimeMillis()
+                            totalDragDistancePx = 0f
+                            dragOffsetPx = animatedOffsetPx.value
+                        }
+                        isDragging = true
+                        totalDragDistancePx += kotlin.math.abs(dragAmount)
+                        val proposedOffset = dragOffsetPx + dragAmount
+                        dragOffsetPx = when {
+                            proposedOffset > 0f && previousSong == null -> 0f
+                            proposedOffset < 0f && nextSong == null -> 0f
+                            else -> proposedOffset.coerceIn(-itemSpacingPx, itemSpacingPx)
+                        }
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        if (committedSwipeDirection != 0) return@detectHorizontalDragGestures
+                        val canceledOffsetPx = dragOffsetPx
+                        dragStartedAtMs = 0L
+                        totalDragDistancePx = 0f
+                        frozenPreviousSong = null
+                        frozenNextSong = null
+                        heroScope.launch {
+                            animatedOffsetPx.snapTo(canceledOffsetPx)
+                            animatedOffsetPx.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 220)
+                            )
+                            dragOffsetPx = 0f
+                        }
+                    },
+                    onDragEnd = {
+                        if (committedSwipeDirection != 0) return@detectHorizontalDragGestures
+                        val releasedOffsetPx = dragOffsetPx
+                        val dragDurationMs = (System.currentTimeMillis() - dragStartedAtMs).coerceAtLeast(0L)
+                        val isQuickSwipe =
+                            dragDurationMs in 1..quickSwipeMaxDurationMs &&
+                                totalDragDistancePx >= quickSwipeMinOffsetPx &&
+                                kotlin.math.abs(releasedOffsetPx) >= quickSwipeMinOffsetPx
+                        isDragging = false
+                        when {
+                            (releasedOffsetPx >= swipeThresholdPx ||
+                                (isQuickSwipe && releasedOffsetPx > 0f)) && previousSong != null -> {
+                                committedSwipeDirection = -1
+                                frozenPreviousSong = previousSong
+                                frozenNextSong = nextSong
+                                heroScope.launch {
+                                    animatedOffsetPx.snapTo(releasedOffsetPx)
+                                    if (releasedOffsetPx != itemSpacingPx) {
+                                        animatedOffsetPx.animateTo(
+                                            targetValue = itemSpacingPx,
+                                            animationSpec = tween(durationMillis = 180)
+                                        )
+                                    }
+                                    latestOnSwipePrev()
+                                }
+                            }
+
+                            (releasedOffsetPx <= -swipeThresholdPx ||
+                                (isQuickSwipe && releasedOffsetPx < 0f)) && nextSong != null -> {
+                                committedSwipeDirection = 1
+                                frozenPreviousSong = previousSong
+                                frozenNextSong = nextSong
+                                heroScope.launch {
+                                    animatedOffsetPx.snapTo(releasedOffsetPx)
+                                    if (releasedOffsetPx != -itemSpacingPx) {
+                                        animatedOffsetPx.animateTo(
+                                            targetValue = -itemSpacingPx,
+                                            animationSpec = tween(durationMillis = 180)
+                                        )
+                                    }
+                                    latestOnSwipeNext()
+                                }
+                            }
+
+                            else -> {
+                                committedSwipeDirection = 0
+                                dragStartedAtMs = 0L
+                                totalDragDistancePx = 0f
+                                frozenPreviousSong = null
+                                frozenNextSong = null
+                                heroScope.launch {
+                                    animatedOffsetPx.snapTo(releasedOffsetPx)
+                                    animatedOffsetPx.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = tween(durationMillis = 220)
+                                    )
+                                    dragOffsetPx = 0f
+                                }
+                            }
+                        }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        displayPreviousSong?.let { previewSong ->
+            PlayerArtworkHero(
+                song = previewSong,
+                darkTheme = darkTheme,
+                artworkStyle = artworkStyle,
+                coverSize = coverSize,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (visibleOffsetPx - itemSpacingPx).toInt(),
+                            y = 0
+                        )
+                    }
+                    .graphicsLayer {
+                        alpha = (visibleOffsetPx / itemSpacingPx).coerceIn(0f, 1f)
+                    }
+            )
+        }
+
+        displayNextSong?.let { previewSong ->
+            PlayerArtworkHero(
+                song = previewSong,
+                darkTheme = darkTheme,
+                artworkStyle = artworkStyle,
+                coverSize = coverSize,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (visibleOffsetPx + itemSpacingPx).toInt(),
+                            y = 0
+                        )
+                    }
+                    .graphicsLayer {
+                        alpha = ((-visibleOffsetPx) / itemSpacingPx).coerceIn(0f, 1f)
+                    }
+            )
+        }
+
+        PlayerArtworkHero(
+            song = song,
+            darkTheme = darkTheme,
+            artworkStyle = artworkStyle,
+            artworkRotationController = artworkRotationController,
+            playbackActiveState = isPlayingState,
+            coverSize = coverSize,
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        x = visibleOffsetPx.toInt(),
+                        y = 0
+                    )
+                }
+                .graphicsLayer {
+                    alpha = currentArtworkAlpha
+                }
+        )
     }
 }
 
@@ -726,6 +1313,8 @@ private fun VideoContentPanel(
     darkTheme: Boolean,
     isVideoAvailable: Boolean,
     isVideoFullscreen: Boolean,
+    showInlineVideoPlayer: Boolean,
+    showArtworkPlaceholder: Boolean,
     coverSize: Dp,
     showFullscreenButton: Boolean,
     onVideoFocus: () -> Unit,
@@ -749,35 +1338,40 @@ private fun VideoContentPanel(
                     onClick = onVideoFocus
                 )
         ) {
-            PlayerArtworkHero(
-                song = song,
-                darkTheme = darkTheme,
-                artworkStyle = PlayerArtworkStyle.ROUNDED_SQUARE,
-                artworkRotationDegrees = 0f,
-                coverSize = coverSize,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .graphicsLayer {
-                        alpha = if (isVideoAvailable) 0.26f else 0.9f
-                    }
-            )
-            if (!isVideoFullscreen && player != null && isVideoAvailable) {
+            if (!isVideoAvailable) {
+                PlayerArtworkHero(
+                    song = song,
+                    darkTheme = darkTheme,
+                    artworkStyle = PlayerArtworkStyle.ROUNDED_SQUARE,
+                    coverSize = coverSize,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .graphicsLayer {
+                            alpha = if (isVideoAvailable) 0.26f else 0.9f
+                        }
+                )
+            } else if (showArtworkPlaceholder) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.96f))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.22f))
+                )
+            }
+            if (showInlineVideoPlayer && player != null && isVideoAvailable) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
-                        PlayerView(context).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            setPlayer(player)
-                            setUseController(false)
-                            setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
-                            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                            setKeepContentOnPlayerReset(true)
-                            useArtwork = false
-                        }
+                        createTexturePlayerView(
+                            context = context,
+                            player = player,
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        )
                     },
                     update = { view ->
                         view.setPlayer(player)
@@ -806,9 +1400,87 @@ private fun VideoContentPanel(
 
 @Composable
 private fun FullscreenVideoOverlay(
+    state: FullscreenVideoOverlayState,
     player: Player?,
-    onToggleVideoFullscreen: () -> Unit
+    isPlayingState: State<Boolean>,
+    progressState: State<Float>,
+    durationSeconds: Int,
+    onToggleVideoFullscreen: () -> Unit,
+    onSeekToProgress: (Float) -> Unit,
+    onPlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
 ) {
+    if (state == FullscreenVideoOverlayState.HIDDEN) return
+
+    var controlsVisible by remember(state) {
+        mutableStateOf(state == FullscreenVideoOverlayState.FULLSCREEN)
+    }
+    val isPlaying by isPlayingState
+    val progress by progressState
+    val controlsAlpha = if (
+        state == FullscreenVideoOverlayState.FULLSCREEN && controlsVisible
+    ) {
+        1f
+    } else {
+        0f
+    }
+
+    LaunchedEffect(state, controlsVisible) {
+        if (state != FullscreenVideoOverlayState.FULLSCREEN || !controlsVisible) return@LaunchedEffect
+        delay(2400)
+        controlsVisible = false
+    }
+
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    var gestureHint by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(gestureHint) {
+        if (gestureHint == null) return@LaunchedEffect
+        delay(1200)
+        gestureHint = null
+    }
+    val maxVolume = remember(audioManager) {
+        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
+    }
+    var volumeRatio by remember(audioManager) {
+        mutableStateOf(
+            audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.toFloat()?.div(maxVolume.toFloat()) ?: 0.5f
+        )
+    }
+    var brightnessRatio by remember(activity) {
+        mutableStateOf(
+            activity?.window?.attributes?.screenBrightness
+                ?.takeIf { it in 0f..1f }
+                ?: 0.5f
+        )
+    }
+    val originalWindowBrightness = remember(state, activity) {
+        if (state == FullscreenVideoOverlayState.FULLSCREEN) {
+            activity?.window?.attributes?.screenBrightness
+        } else {
+            null
+        }
+    }
+    val elapsedSeconds = (durationSeconds * progress.coerceIn(0f, 1f)).toInt()
+    val toggleControlsInteractionSource = remember { MutableInteractionSource() }
+    DisposableEffect(state, activity, originalWindowBrightness) {
+        onDispose {
+            if (state == FullscreenVideoOverlayState.FULLSCREEN) {
+                activity?.window?.let { window ->
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = originalWindowBrightness ?: -1f
+                    }
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = state == FullscreenVideoOverlayState.FULLSCREEN, onBack = onToggleVideoFullscreen)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -818,14 +1490,11 @@ private fun FullscreenVideoOverlay(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
-                    PlayerView(context).apply {
-                        setPlayer(player)
-                        setUseController(false)
-                        setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        setKeepContentOnPlayerReset(true)
-                    }
+                    createTexturePlayerView(
+                        context = context,
+                        player = player,
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    )
                 },
                 update = { view ->
                     view.setPlayer(player)
@@ -834,17 +1503,171 @@ private fun FullscreenVideoOverlay(
                 }
             )
         }
-        IconButton(
-            onClick = onToggleVideoFullscreen,
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(18.dp)
+                .fillMaxSize()
+                .padding(bottom = 188.dp)
+                .clickable(
+                    enabled = state == FullscreenVideoOverlayState.FULLSCREEN,
+                    interactionSource = toggleControlsInteractionSource,
+                    indication = null
+                ) {
+                    controlsVisible = !controlsVisible
+                }
         ) {
-            Icon(
-                imageVector = Icons.Default.FullscreenExit,
-                contentDescription = "退出视频全屏",
-                tint = Color.White
-            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(0.3f)
+                        .fillMaxHeight()
+                        .pointerInput(state) {
+                            if (state != FullscreenVideoOverlayState.FULLSCREEN) return@pointerInput
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val delta = (-dragAmount / size.height).coerceIn(-1f, 1f)
+                                    brightnessRatio = (brightnessRatio + delta).coerceIn(0.05f, 1f)
+                                    activity?.window?.let { window ->
+                                        window.attributes = window.attributes.apply {
+                                            screenBrightness = brightnessRatio
+                                        }
+                                    }
+                                    gestureHint = "亮度 ${(brightnessRatio * 100).toInt()}%"
+                                }
+                            )
+                        }
+                )
+                Spacer(
+                    modifier = Modifier
+                        .weight(0.4f)
+                        .fillMaxHeight()
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(0.3f)
+                        .fillMaxHeight()
+                        .pointerInput(state) {
+                            if (state != FullscreenVideoOverlayState.FULLSCREEN) return@pointerInput
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val delta = (-dragAmount / size.height).coerceIn(-1f, 1f)
+                                    volumeRatio = (volumeRatio + delta).coerceIn(0f, 1f)
+                                    audioManager?.setStreamVolume(
+                                        AudioManager.STREAM_MUSIC,
+                                        (maxVolume * volumeRatio).toInt().coerceIn(0, maxVolume),
+                                        0
+                                    )
+                                    gestureHint = "音量 ${(volumeRatio * 100).toInt()}%"
+                                }
+                            )
+                        }
+                )
+            }
+        }
+        gestureHint?.let { hint ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(text = hint, color = Color.White)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.48f)
+                    )
+                )
+                .graphicsLayer {
+                    alpha = controlsAlpha
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 56.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Slider(
+                    value = progress.coerceIn(0f, 1f),
+                    onValueChange = onSeekToProgress,
+                    enabled = controlsVisible && state == FullscreenVideoOverlayState.FULLSCREEN,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color.White,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.24f)
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(text = formatTime(elapsedSeconds), color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
+                    Text(text = formatTime(durationSeconds), color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        IconButton(
+                            onClick = onPrev,
+                            enabled = controlsVisible && state == FullscreenVideoOverlayState.FULLSCREEN
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipPrevious,
+                                contentDescription = "播放上一曲",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onPlayPause,
+                            enabled = controlsVisible && state == FullscreenVideoOverlayState.FULLSCREEN,
+                            modifier = Modifier.size(72.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "暂停播放" else "继续播放",
+                                tint = Color.White,
+                                modifier = Modifier.size(44.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onNext,
+                            enabled = controlsVisible && state == FullscreenVideoOverlayState.FULLSCREEN
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "播放下一曲",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onToggleVideoFullscreen,
+                        enabled = controlsVisible && state == FullscreenVideoOverlayState.FULLSCREEN
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FullscreenExit,
+                            contentDescription = "退出视频全屏",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -970,7 +1793,8 @@ private fun PlayerArtworkHero(
     song: Song,
     darkTheme: Boolean,
     artworkStyle: PlayerArtworkStyle,
-    artworkRotationDegrees: Float,
+    artworkRotationController: ArtworkRotationController? = null,
+    playbackActiveState: State<Boolean>? = null,
     coverSize: Dp,
     modifier: Modifier = Modifier
 ) {
@@ -995,7 +1819,8 @@ private fun PlayerArtworkHero(
         PlayerArtworkStyle.ROTATING_DISC -> RotatingPlayerArtworkHero(
             song = song,
             darkTheme = darkTheme,
-            rotationDegrees = artworkRotationDegrees,
+            artworkRotationController = artworkRotationController,
+            playbackActiveState = playbackActiveState,
             coverSize = coverSize,
             modifier = modifier
         )
@@ -1006,10 +1831,15 @@ private fun PlayerArtworkHero(
 private fun RotatingPlayerArtworkHero(
     song: Song,
     darkTheme: Boolean,
-    rotationDegrees: Float,
+    artworkRotationController: ArtworkRotationController?,
+    playbackActiveState: State<Boolean>?,
     coverSize: Dp,
     modifier: Modifier = Modifier
 ) {
+    val rotationDegrees = rememberPlaybackArtworkRotationDegrees(
+        controller = artworkRotationController.takeIf { playbackActiveState != null },
+        rotationKey = song.stableKey
+    )
     Box(
         modifier = modifier
             .size(coverSize)
@@ -1076,7 +1906,47 @@ fun PlayerCommentsPage(
     darkTheme: Boolean,
     onBack: () -> Unit
 ) {
+    val primaryContentColor = if (darkTheme) Color.White.copy(alpha = 0.96f) else Color(0xFF1C1C1C)
+    val secondaryContentColor = if (darkTheme) Zinc400 else Color(0xFF6B7280)
+    GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
+        PlayerCommentsContent(
+            song = song,
+            darkTheme = darkTheme,
+            primaryContentColor = primaryContentColor,
+            secondaryContentColor = secondaryContentColor,
+            accentColor = Pink500,
+            dividerColor = if (darkTheme) {
+                Color.White.copy(alpha = 0.14f)
+            } else {
+                Color.Black.copy(alpha = 0.14f)
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(16.dp),
+            onBack = onBack
+        )
+    }
+}
+
+@Composable
+private fun PlayerCommentsContent(
+    song: Song,
+    darkTheme: Boolean,
+    primaryContentColor: Color,
+    secondaryContentColor: Color,
+    accentColor: Color,
+    dividerColor: Color,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit
+) {
     val scope = rememberCoroutineScope()
+    val clipboardManager = LocalClipboardManager.current
+    val density = LocalDensity.current
+    val bottomInset = with(density) {
+        WindowInsets.navigationBars.getBottom(this).toDp()
+    }
+    val bottomContentPadding = bottomInset + 18.dp
     var commentsLoading by remember(song.stableKey) { mutableStateOf(true) }
     var loadingMore by remember(song.stableKey) { mutableStateOf(false) }
     var hasMore by remember(song.stableKey) { mutableStateOf(false) }
@@ -1160,143 +2030,140 @@ fun PlayerCommentsPage(
         loadCommentPage(page = 1, append = false)
     }
 
-    GradientBackground(darkTheme = darkTheme, modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(16.dp)
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        CollapseArrowIcon,
-                        contentDescription = "返回评论区",
-                        tint = if (darkTheme) Color.White else Color(0xFF1C1C1C)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "评论区",
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = song.title,
-                        color = if (darkTheme) Zinc400 else Color(0xFF6B7280),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            IconButton(onClick = onBack) {
+                Icon(
+                    CollapseArrowIcon,
+                    contentDescription = "返回评论区",
+                    tint = primaryContentColor
+                )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            when {
-                commentsLoading -> {
-                    Text(
-                        text = "正在读取评论…",
-                        color = if (darkTheme) Zinc400 else Color(0xFF6B7280)
-                    )
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "评论区",
+                    fontWeight = FontWeight.SemiBold,
+                    color = primaryContentColor
+                )
+                Text(
+                    text = song.title,
+                    color = secondaryContentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        when {
+            commentsLoading -> {
+                Text(
+                    text = "正在读取评论…",
+                    color = secondaryContentColor
+                )
+            }
 
-                comments.isEmpty() -> {
-                    Text(
-                        text = "当前没有读取到评论内容",
-                        color = if (darkTheme) Zinc400 else Color(0xFF6B7280)
-                    )
-                }
+            comments.isEmpty() -> {
+                Text(
+                    text = "当前没有读取到评论内容",
+                    color = secondaryContentColor
+                )
+            }
 
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        items(comments, key = { it.id }) { comment ->
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                CommentCard(
-                                    comment = comment,
-                                    darkTheme = darkTheme
-                                )
-                                if (comment.replyCount > 0) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = if (expandedRootIds.contains(comment.id)) {
-                                            if (replyHasMoreByRootId[comment.id] == true) {
-                                                "继续查看回复"
-                                            } else {
-                                                "收起回复"
-                                            }
-                                        } else {
-                                            "展开 ${comment.replyCount} 条回复"
-                                        },
-                                        color = if (darkTheme) Pink500 else Pink500,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.clickable {
-                                            if (expandedRootIds.contains(comment.id)) {
-                                                if (replyHasMoreByRootId[comment.id] == true && loadingReplyRootId != comment.id) {
-                                                    val nextPage = (replyPageByRootId[comment.id] ?: 1) + 1
-                                                    scope.launch {
-                                                        loadReplies(rootId = comment.id, page = nextPage, append = true)
-                                                    }
-                                                } else {
-                                                    expandedRootIds.remove(comment.id)
-                                                }
-                                            } else {
-                                                expandedRootIds.add(comment.id)
-                                                if (repliesByRootId[comment.id].isNullOrEmpty()) {
-                                                    scope.launch {
-                                                        loadReplies(rootId = comment.id, page = 1, append = false)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    )
-                                    if (expandedRootIds.contains(comment.id)) {
-                                        val nestedReplies = repliesByRootId[comment.id].orEmpty()
-                                        if (nestedReplies.isEmpty() && loadingReplyRootId != comment.id) {
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Text(
-                                                text = "正在读取回复…",
-                                                color = if (darkTheme) Zinc400 else Color(0xFF6B7280),
-                                                fontSize = 12.sp
-                                            )
-                                        }
-                                        nestedReplies.forEach { reply ->
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            CommentCard(
-                                                comment = reply,
-                                                darkTheme = darkTheme,
-                                                indentLevel = 1
-                                            )
-                                        }
-                                    }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = bottomContentPadding)
+                ) {
+                    items(comments, key = { it.id }) { comment ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            CommentCard(
+                                comment = comment,
+                                darkTheme = darkTheme,
+                                onCopy = { text ->
+                                    clipboardManager.setText(AnnotatedString(text))
                                 }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                HorizontalDivider(
-                                    color = if (darkTheme) {
-                                        Color.White.copy(alpha = 0.14f)
-                                    } else {
-                                        Color.Black.copy(alpha = 0.14f)
-                                    },
-                                    thickness = 1.dp
-                                )
-                            }
-                        }
-                        if (hasMore) {
-                            item("loadMoreComments") {
+                            )
+                            if (comment.replyCount > 0) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = if (loadingMore) "正在加载更多评论…" else "加载更多评论",
-                                    color = if (darkTheme) Pink500 else Pink500,
-                                    modifier = Modifier.clickable(enabled = !loadingMore) {
-                                        if (loadingMore) return@clickable
-                                        scope.launch {
-                                            loadCommentPage(page = currentPage + 1, append = true)
+                                    text = if (expandedRootIds.contains(comment.id)) {
+                                        if (replyHasMoreByRootId[comment.id] == true) {
+                                            "继续查看回复"
+                                        } else {
+                                            "收起回复"
+                                        }
+                                    } else {
+                                        "展开 ${comment.replyCount} 条回复"
+                                    },
+                                    color = accentColor,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.clickable {
+                                        if (expandedRootIds.contains(comment.id)) {
+                                            if (replyHasMoreByRootId[comment.id] == true && loadingReplyRootId != comment.id) {
+                                                val nextPage = (replyPageByRootId[comment.id] ?: 1) + 1
+                                                scope.launch {
+                                                    loadReplies(rootId = comment.id, page = nextPage, append = true)
+                                                }
+                                            } else {
+                                                expandedRootIds.remove(comment.id)
+                                            }
+                                        } else {
+                                            expandedRootIds.add(comment.id)
+                                            if (repliesByRootId[comment.id].isNullOrEmpty()) {
+                                                scope.launch {
+                                                    loadReplies(rootId = comment.id, page = 1, append = false)
+                                                }
+                                            }
                                         }
                                     }
                                 )
+                                if (expandedRootIds.contains(comment.id)) {
+                                    val nestedReplies = repliesByRootId[comment.id].orEmpty()
+                                    if (nestedReplies.isEmpty() && loadingReplyRootId != comment.id) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = "正在读取回复…",
+                                            color = secondaryContentColor,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    nestedReplies.forEach { reply ->
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        CommentCard(
+                                            comment = reply,
+                                            darkTheme = darkTheme,
+                                            onCopy = { text ->
+                                                clipboardManager.setText(AnnotatedString(text))
+                                            },
+                                            indentLevel = 1
+                                        )
+                                    }
+                                }
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider(
+                                color = dividerColor,
+                                thickness = 1.dp
+                            )
+                        }
+                    }
+                    if (hasMore) {
+                        item("loadMoreComments") {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = if (loadingMore) "正在加载更多评论…" else "加载更多评论",
+                                color = accentColor,
+                                modifier = Modifier.clickable(enabled = !loadingMore) {
+                                    if (loadingMore) return@clickable
+                                    scope.launch {
+                                        loadCommentPage(page = currentPage + 1, append = true)
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -1306,9 +2173,65 @@ fun PlayerCommentsPage(
 }
 
 @Composable
+private fun PlayerCommentsOverlay(
+    visible: Boolean,
+    song: Song,
+    darkTheme: Boolean,
+    panelContainerColor: Color,
+    primaryContentColor: Color,
+    secondaryContentColor: Color,
+    accentColor: Color,
+    onDismiss: () -> Unit
+) {
+    val overlayInteractionSource = remember { MutableInteractionSource() }
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically(
+            initialOffsetY = { fullHeight -> fullHeight },
+            animationSpec = tween(durationMillis = 260)
+        ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+        exit = slideOutVertically(
+            targetOffsetY = { fullHeight -> fullHeight },
+            animationSpec = tween(durationMillis = 240)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(panelContainerColor)
+                    .clickable(
+                        interactionSource = overlayInteractionSource,
+                        indication = null,
+                        onClick = {}
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .statusBarsPadding()
+            ) {
+                PlayerCommentsContent(
+                    song = song,
+                    darkTheme = darkTheme,
+                    primaryContentColor = primaryContentColor,
+                    secondaryContentColor = secondaryContentColor,
+                    accentColor = accentColor,
+                    dividerColor = secondaryContentColor.copy(alpha = if (darkTheme) 0.18f else 0.12f),
+                    modifier = Modifier.fillMaxSize(),
+                    onBack = onDismiss
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun CommentCard(
     comment: BiliComment,
     darkTheme: Boolean,
+    onCopy: (String) -> Unit = {},
     indentLevel: Int = 0
 ) {
     Column(
@@ -1321,7 +2244,17 @@ private fun CommentCard(
             fontWeight = FontWeight.SemiBold
         )
         Spacer(modifier = Modifier.height(6.dp))
-        Text(text = comment.message)
+        Text(
+            text = comment.message,
+            modifier = Modifier.combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    if (comment.message.isNotBlank()) {
+                        onCopy(comment.message)
+                    }
+                }
+            )
+        )
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1338,11 +2271,23 @@ private fun CommentCard(
                 fontSize = 12.sp
             )
             if (comment.publishTimeText.isNotBlank()) {
-                Text(
-                    text = comment.publishTimeText,
-                    color = if (darkTheme) Zinc400 else Color(0xFF6B7280),
-                    fontSize = 12.sp
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "复制",
+                        color = if (darkTheme) Pink500 else Color(0xFFDB2777),
+                        fontSize = 12.sp,
+                        modifier = Modifier.clickable {
+                            if (comment.message.isNotBlank()) {
+                                onCopy(comment.message)
+                            }
+                        }
+                    )
+                    Text(
+                        text = comment.publishTimeText,
+                        color = if (darkTheme) Zinc400 else Color(0xFF6B7280),
+                        fontSize = 12.sp
+                    )
+                }
             }
         }
     }
@@ -1464,6 +2409,13 @@ private fun QueueBottomSheet(
     onDismiss: () -> Unit,
     onSelectSong: (Song) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(queue, currentSong.stableKey) {
+        val currentIndex = queue.indexOfFirst { it.isSameMedia(currentSong) }
+        if (currentIndex >= 0) {
+            listState.scrollToItem(currentIndex)
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = sheetContainerColor,
@@ -1489,6 +2441,7 @@ private fun QueueBottomSheet(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 420.dp),
@@ -1627,6 +2580,191 @@ private fun AudioQualityBottomSheet(
                                     fontSize = 12.sp
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaybackSpeedBottomSheet(
+    currentPlaybackSpeed: Float,
+    playbackSpeedPitchFollowsSpeed: Boolean,
+    primaryContentColor: Color,
+    secondaryContentColor: Color,
+    accentColor: Color,
+    sheetContainerColor: Color,
+    onDismiss: () -> Unit,
+    onTogglePitchMode: (Boolean) -> Unit,
+    onSelectSpeed: (Float) -> Unit
+) {
+    var customSpeed by remember(currentPlaybackSpeed) {
+        mutableStateOf(currentPlaybackSpeed.coerceIn(0.7f, 2f))
+    }
+    val speedOptions = remember {
+        buildList {
+            add(0.9f)
+            add(1.0f)
+            add(1.2f)
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetContainerColor,
+        tonalElevation = 0.dp,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .padding(bottom = 18.dp)
+        ) {
+            Text(
+                text = "播放速度",
+                color = primaryContentColor,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "当前：${formatPlaybackSpeedLabel(currentPlaybackSpeed)}，MV 会尽量跟随当前倍速",
+                color = secondaryContentColor,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(primaryContentColor.copy(alpha = 0.05f))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "音调随倍速变化",
+                        color = primaryContentColor,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (playbackSpeedPitchFollowsSpeed) {
+                            "开启后声音音调会跟着升高或降低"
+                        } else {
+                            "关闭后只改变播放速度，尽量保持原音调"
+                        },
+                        color = secondaryContentColor,
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = playbackSpeedPitchFollowsSpeed,
+                    onCheckedChange = onTogglePitchMode
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(primaryContentColor.copy(alpha = 0.05f))
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "自定义倍速",
+                        modifier = Modifier.weight(1f),
+                        color = primaryContentColor,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = formatPlaybackSpeedLabel(customSpeed),
+                        color = accentColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Slider(
+                    value = customSpeed,
+                    onValueChange = { value ->
+                        customSpeed = ((kotlin.math.round(value * 20f)) / 20f).coerceIn(0.7f, 2f)
+                    },
+                    valueRange = 0.7f..2f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accentColor,
+                        activeTrackColor = accentColor,
+                        inactiveTrackColor = secondaryContentColor.copy(alpha = 0.24f)
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "恢复 1.0x",
+                        color = if (kotlin.math.abs(customSpeed - 1.0f) < 0.01f) {
+                            secondaryContentColor
+                        } else {
+                            accentColor
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(
+                            enabled = kotlin.math.abs(customSpeed - 1.0f) >= 0.01f
+                        ) {
+                            customSpeed = 1.0f
+                        }
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "应用",
+                        color = accentColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            onSelectSpeed(customSpeed)
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                speedOptions.forEach { speed ->
+                    val selected = kotlin.math.abs(speed - currentPlaybackSpeed) < 0.01f
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSelectSpeed(speed) }
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = formatPlaybackSpeedLabel(speed),
+                            modifier = Modifier.weight(1f),
+                            color = if (selected) accentColor else primaryContentColor,
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                        if (selected) {
+                            Text(
+                                text = "当前",
+                                color = accentColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }

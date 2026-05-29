@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -127,6 +129,7 @@ fun SongRow(
     song: Song,
     darkTheme: Boolean,
     isFavorite: Boolean,
+    cacheBadgeKind: CacheBadgeKind? = null,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
@@ -165,6 +168,10 @@ fun SongRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (cacheBadgeKind != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    CachedMediaBadge(darkTheme = darkTheme, kind = cacheBadgeKind)
+                }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = formatTime(song.durationSeconds),
@@ -197,6 +204,7 @@ fun PlaylistSongRow(
     song: Song,
     darkTheme: Boolean,
     isCurrentPlaying: Boolean = false,
+    cacheBadgeKind: CacheBadgeKind? = null,
     selected: Boolean = false,
     selectionMode: Boolean = false,
     onToggleSelect: () -> Unit = {},
@@ -222,6 +230,7 @@ fun PlaylistSongRow(
             song = song,
             darkTheme = darkTheme,
             isCurrentPlaying = isCurrentPlaying,
+            cacheBadgeKind = cacheBadgeKind,
             modifier = Modifier.weight(1f)
         )
         if (!selectionMode) {
@@ -265,6 +274,7 @@ private fun PlaylistSongMeta(
     song: Song,
     darkTheme: Boolean,
     isCurrentPlaying: Boolean = false,
+    cacheBadgeKind: CacheBadgeKind? = null,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
@@ -293,6 +303,10 @@ private fun PlaylistSongMeta(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (cacheBadgeKind != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                CachedMediaBadge(darkTheme = darkTheme, kind = cacheBadgeKind)
+            }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = formatTime(song.durationSeconds),
@@ -301,4 +315,18 @@ private fun PlaylistSongMeta(
             )
         }
     }
+}
+
+@Composable
+fun CachedMediaBadge(
+    darkTheme: Boolean,
+    kind: CacheBadgeKind,
+    modifier: Modifier = Modifier
+) {
+    Icon(
+        imageVector = if (kind == CacheBadgeKind.FULL) Icons.Default.OfflinePin else Icons.Default.GraphicEq,
+        contentDescription = if (kind == CacheBadgeKind.FULL) "已缓存音频和 MV" else "已缓存音频",
+        tint = if (darkTheme) Emerald400 else Pink500,
+        modifier = modifier.size(14.dp)
+    )
 }

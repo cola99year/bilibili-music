@@ -9,8 +9,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
-
 /**
  * 管理底部标签栏和迷你播放器的显示、动画与过渡状态。
  */
@@ -81,7 +79,6 @@ internal class BottomChromeState(
                 heightPx.takeIf { it > 0 }?.toFloat()?.plus(hiddenOffsetPx * 0.12f)
                     ?: hiddenOffsetPx
             )
-            delay(revealDelayMs)
             ready = true
             offsetPx.animateTo(
                 targetValue = 0f,

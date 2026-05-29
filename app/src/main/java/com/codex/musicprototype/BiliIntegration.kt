@@ -187,7 +187,9 @@ object BiliIntegration {
     private val playableOptionsCache = linkedMapOf<String, List<BiliAudioQualityOption>>()
     private val chapterCache = linkedMapOf<String, List<BiliChapter>>()
     private val playableSourceInFlight = linkedMapOf<String, CompletableDeferred<BiliPlayableSource>>()
+    private val playableMediaSourceInFlight = linkedMapOf<String, CompletableDeferred<BiliPlayableMediaSource>>()
     private val playableSourceLock = Any()
+    private val playableMediaSourceLock = Any()
     private const val PLAYABLE_SOURCE_CACHE_TTL_MS = 10 * 60 * 1000L
 
     fun webLoginUrl(): String = "https://passport.bilibili.com/h5-app/passport/login"
@@ -537,32 +539,58 @@ object BiliIntegration {
             ?.takeIf { System.currentTimeMillis() - it.cachedAtMillis <= PLAYABLE_SOURCE_CACHE_TTL_MS }
             ?.let { return@withContext it.source }
             ?: playableMediaSourceCache.remove(cacheKey)
-
-        val playUrlResponse = getJson(
-            url = "https://api.bilibili.com/x/player/playurl?bvid=${streamInfo.bvid}&cid=$cid&fnval=16&fnver=0&fourk=0&try_look=0",
-            referer = "https://www.bilibili.com/video/${streamInfo.bvid}"
-        )
-        val data = requireData(playUrlResponse)
-        val audioCandidates = collectAudioTracks(data)
-        if (audioCandidates.isEmpty()) error("未找到可用音频地址")
-        val videoCandidates = collectVideoTracks(data)
-        if (videoCandidates.isEmpty()) error("未找到可用视频地址")
-
-        val audio = selectPreferredAudioTrack(
-            candidates = audioCandidates,
-            preferredQualityKey = preferredQualityKey
-        ) ?: audioCandidates.first()
-        val video = videoCandidates.first()
-        val qualityLabel = "${video.qualityLabel} / ${toQualityOption(audio).label}"
-        BiliPlayableMediaSource(
-            audioUrl = audio.url,
-            videoUrl = video.videoUrl,
-            durationMillis = data.optLong("timelength"),
-            referer = "https://www.bilibili.com/video/${streamInfo.bvid}",
-            qualityLabel = qualityLabel
-        ).also { source ->
-            cachePlayableMediaSource(cacheKey, source)
+        val (deferred, shouldResolve) = synchronized(playableMediaSourceLock) {
+            playableMediaSourceCache[cacheKey]
+                ?.takeIf { System.currentTimeMillis() - it.cachedAtMillis <= PLAYABLE_SOURCE_CACHE_TTL_MS }
+                ?.let { cached ->
+                    return@synchronized CompletableDeferred(cached.source) to false
+                }
+                ?: playableMediaSourceCache.remove(cacheKey)
+            playableMediaSourceInFlight[cacheKey]?.let { inFlight ->
+                return@synchronized inFlight to false
+            }
+            val created = CompletableDeferred<BiliPlayableMediaSource>()
+            playableMediaSourceInFlight[cacheKey] = created
+            created to true
         }
+        if (!shouldResolve) {
+            return@withContext deferred.await()
+        }
+        runCatching {
+            val playUrlResponse = getJson(
+                url = "https://api.bilibili.com/x/player/playurl?bvid=${streamInfo.bvid}&cid=$cid&fnval=16&fnver=0&fourk=0&try_look=0",
+                referer = "https://www.bilibili.com/video/${streamInfo.bvid}"
+            )
+            val data = requireData(playUrlResponse)
+            val audioCandidates = collectAudioTracks(data)
+            if (audioCandidates.isEmpty()) error("未找到可用音频地址")
+            val videoCandidates = collectVideoTracks(data)
+            if (videoCandidates.isEmpty()) error("未找到可用视频地址")
+
+            val audio = selectPreferredAudioTrack(
+                candidates = audioCandidates,
+                preferredQualityKey = preferredQualityKey
+            ) ?: audioCandidates.first()
+            val video = videoCandidates.first()
+            val qualityLabel = toQualityOption(audio).label
+            BiliPlayableMediaSource(
+                audioUrl = audio.url,
+                videoUrl = video.videoUrl,
+                durationMillis = data.optLong("timelength"),
+                referer = "https://www.bilibili.com/video/${streamInfo.bvid}",
+                qualityLabel = qualityLabel
+            ).also { source ->
+                cachePlayableMediaSource(cacheKey, source)
+            }
+        }.onSuccess { source ->
+            deferred.complete(source)
+        }.onFailure { error ->
+            deferred.completeExceptionally(error)
+        }
+        synchronized(playableMediaSourceLock) {
+            playableMediaSourceInFlight.remove(cacheKey)
+        }
+        return@withContext deferred.await()
     }
 
     suspend fun getAudioQualityOptions(streamInfo: BiliStreamInfo): List<BiliAudioQualityOption> = withContext(Dispatchers.IO) {
@@ -675,6 +703,12 @@ object BiliIntegration {
             .filter { it.startsWith("$bvid:") }
             .toList()
             .forEach(playableMediaSourceCache::remove)
+        synchronized(playableMediaSourceLock) {
+            playableMediaSourceInFlight.keys
+                .filter { it.startsWith("$bvid:") }
+                .toList()
+                .forEach(playableMediaSourceInFlight::remove)
+        }
         chapterCache.keys
             .filter { it.startsWith("$bvid:") }
             .toList()

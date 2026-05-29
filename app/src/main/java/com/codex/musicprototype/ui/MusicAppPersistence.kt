@@ -10,6 +10,13 @@ internal const val PlaybackSessionQueuePreferenceKey = "playback_session_queue"
 internal const val PlaybackSessionSourcePreferenceKey = "playback_session_source"
 internal const val PlaybackSessionProgressPreferenceKey = "playback_session_progress"
 internal const val PlaybackSessionWasPlayingPreferenceKey = "playback_session_was_playing"
+internal const val PlaybackSessionFavoritePreferenceKey = "playback_session_favorite"
+internal const val PlaybackModePreferenceKey = "playback_mode"
+internal const val AutoPlayLastSongPreferenceKey = "auto_play_last_song"
+internal const val PlaybackSpeedPreferenceKey = "playback_speed"
+internal const val PlaybackSpeedPitchFollowsSpeedPreferenceKey = "playback_speed_pitch_follows_speed"
+internal const val AutoCacheFavoritesPreferenceKey = "auto_cache_favorites"
+internal const val CacheAudioOnlyPreferenceKey = "cache_audio_only"
 
 /**
  * 解析歌单封面缓存的本地 JSON 表示。
