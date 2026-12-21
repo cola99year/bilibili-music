@@ -252,6 +252,9 @@ fun MusicApp(
     var isResolvedPlayerPrepared by remember { mutableStateOf(false) }
     var shouldResumeAfterFocusLoss by remember { mutableStateOf(false) }
     var resumePositionMs by remember { mutableStateOf<Long?>(null) }
+    var currentPlaybackTimeline by remember { mutableStateOf<PlaybackTimeline?>(null) }
+    var currentPlaybackPart by remember { mutableStateOf<PlaybackPart?>(null) }
+    var pendingAudioSeekMs by remember { mutableStateOf<Long?>(null) }
     var playbackRequestToken by remember { mutableIntStateOf(0) }
     var playbackSessionSyncVersion by remember { mutableIntStateOf(0) }
     var playerOpenNonce by remember { mutableIntStateOf(0) }
@@ -288,9 +291,9 @@ fun MusicApp(
                     if (isPlaying) {
                         shouldResumeAfterFocusLoss = true
                         resumePositionMs = if (playerContentMode == PlayerContentMode.VIDEO) {
-                            runCatching { videoPlayer.currentPosition }.getOrNull()
+                            runCatching { videoPlayer.currentPosition + (currentPlaybackPart?.startMillis ?: 0L) }.getOrNull()
                         } else {
-                            runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
+                            runCatching { mediaPlayer.currentPosition.toLong() + (currentPlaybackPart?.startMillis ?: 0L) }.getOrNull()
                         }
                         if (isResolvedPlayerPrepared) {
                             runCatching { mediaPlayer.pause() }
@@ -697,7 +700,12 @@ fun MusicApp(
         }
     }
 
-    fun cacheSongMediaInBackground(song: Song, source: BiliPlayableSource) {
+    fun cacheSongMediaInBackground(
+        song: Song,
+        source: BiliPlayableSource,
+        streamInfo: BiliStreamInfo,
+        cacheKey: String
+    ) {
         if (!autoCacheFavorites) return
         val collected = playlists.any { playlist ->
             playlist.remoteMediaId != null && playlist.songs.any { it.isSameMedia(song) }
@@ -705,13 +713,13 @@ fun MusicApp(
         if (!collected || song.streamInfo == null) return
         scope.launch {
             runCatching {
-                MediaCacheManager.cacheAudio(context, song, source)
+                MediaCacheManager.cacheAudio(context, song, source, songKey = cacheKey)
                 if (!cacheAudioOnly) {
                     val mediaSource = BiliIntegration.resolvePlayableMediaSource(
-                        streamInfo = song.streamInfo,
+                        streamInfo = streamInfo,
                         preferredQualityKey = source.qualityKey ?: preferredAudioQualityKey
                     )
-                    MediaCacheManager.cacheVideo(context, song, mediaSource)
+                    MediaCacheManager.cacheVideo(context, song, mediaSource, songKey = cacheKey)
                 }
                 refreshCacheState()
             }
@@ -719,19 +727,20 @@ fun MusicApp(
     }
 
     fun currentPlaybackPositionMs(song: Song, preferVideoPosition: Boolean = false): Long {
-        val durationMs = (song.durationSeconds * 1000L).coerceAtLeast(0L)
+        val durationMs = currentPlaybackTimeline?.takeIf { it.bvid == song.streamInfo?.bvid }
+            ?.durationMillis ?: (song.durationSeconds * 1000L).coerceAtLeast(0L)
         val progressPositionMs = if (durationMs > 0L) {
             (durationMs.toFloat() * progress.coerceIn(0f, 1f)).toLong()
         } else {
             0L
         }
         val audioPositionMs = if (isResolvedPlayerPrepared) {
-            runCatching { mediaPlayer.currentPosition.toLong() }.getOrNull()
+            runCatching { mediaPlayer.currentPosition.toLong() + (currentPlaybackPart?.startMillis ?: 0L) }.getOrNull()
         } else {
             null
         }
         val videoPositionMs = if (isVideoPlayerPrepared && videoPlayer.mediaItemCount > 0) {
-            runCatching { videoPlayer.currentPosition }.getOrNull()
+            runCatching { videoPlayer.currentPosition + (currentPlaybackPart?.startMillis ?: 0L) }.getOrNull()
         } else {
             null
         }
@@ -740,7 +749,11 @@ fun MusicApp(
         } else {
             listOfNotNull(audioPositionMs, videoPositionMs, resumePositionMs, progressPositionMs)
         }
-        return candidates.firstOrNull()?.coerceAtLeast(0L) ?: 0L
+        return if (pendingAudioSeekMs != null || !isResolvedPlayerPrepared) {
+            pendingAudioSeekMs ?: resumePositionMs ?: candidates.firstOrNull() ?: 0L
+        } else {
+            candidates.firstOrNull()?.coerceAtLeast(0L) ?: 0L
+        }
     }
 
     fun applyPlaybackSpeedToAudioPlayer() {
@@ -945,7 +958,14 @@ fun MusicApp(
     val activeQueue = currentResolvedQueue()
     val currentSong = allPlayableSongs.firstOrNull { it.id == currentSongId }
         ?: currentSongSnapshot?.takeIf { it.id == currentSongId }
-    val activePlayerSong = currentSong ?: currentSongSnapshot
+    val activePlayerSong = (currentSong ?: currentSongSnapshot)?.let { song ->
+        val timeline = currentPlaybackTimeline?.takeIf { it.bvid == song.streamInfo?.bvid }
+        if (timeline != null) {
+            song.copy(durationSeconds = ((timeline.durationMillis + 999L) / 1000L).toInt())
+        } else {
+            song
+        }
+    }
     val displayPlayQueue = activeQueue.takeIf { it.isNotEmpty() } ?: listOfNotNull(activePlayerSong)
     val artworkRotationController = rememberArtworkRotationController()
     val previousQueuePreviewSong = remember(activePlayerSong?.stableKey, playbackMode, activeQueue) {
@@ -1379,6 +1399,9 @@ fun MusicApp(
             return
         }
         mediaPlayer.reset()
+        currentPlaybackTimeline = null
+        currentPlaybackPart = null
+        pendingAudioSeekMs = null
         isResolvedPlayerPrepared = false
         currentSongId = song.id
         currentSongSnapshot = song
@@ -1486,34 +1509,39 @@ fun MusicApp(
         isVideoPlayerPrepared = false
         playbackState = PlaybackUiState(message = "正在解析原视频…", isBuffering = true)
         requestPlaybackSessionSync()
+        val requestToken = playbackRequestToken
         scope.launch {
-            val cachedVideoUri = MediaCacheManager.cachedVideoUri(context, song.stableKey)
-            val cachedEntry = MediaCacheManager.cachedEntry(context, song.stableKey)
             runCatching {
-                if (cachedVideoUri != null) {
+                val timeline = currentPlaybackTimeline?.takeIf { it.bvid == streamInfo.bvid }
+                    ?: BiliIntegration.getPlaybackTimeline(streamInfo)
+                val location = timeline.locate(initialPositionMs)
+                val cacheKey = timeline.cacheKey(song.stableKey, location.part)
+                val cachedVideoUri = MediaCacheManager.cachedVideoUri(context, cacheKey)
+                val cachedEntry = MediaCacheManager.cachedEntry(context, cacheKey)
+                val source = if (cachedVideoUri != null) {
                     BiliPlayableMediaSource(
                         audioUrl = "",
                         videoUrl = cachedVideoUri.toString(),
-                        durationMillis = song.durationSeconds * 1000L,
+                        durationMillis = location.part.durationMillis,
                         referer = "",
                         qualityLabel = cachedEntry?.audioQualityLabel ?: playbackState.currentAudioQualityLabel ?: "本地缓存"
-                    ) to cachedVideoUri
+                    )
                 } else {
-                    val source = BiliIntegration.resolvePlayableMediaSource(
-                        streamInfo,
+                    BiliIntegration.resolvePlayableMediaSource(
+                        streamInfo.copy(cid = location.part.cid),
                         preferredQualityKey = preferredAudioQualityKey
                     )
-                    source to Uri.parse(source.videoUrl)
                 }
+                Triple(source, cachedVideoUri ?: Uri.parse(source.videoUrl), location)
             }.onSuccess { result ->
-                if (currentSongSnapshot?.isSameMedia(song) != true) {
+                if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
                     return@onSuccess
                 }
-                val (source, targetVideoUri) = result
+                val (source, targetVideoUri, location) = result
                 playerContentMode = PlayerContentMode.VIDEO
                 val videoOnlyMediaSource = buildVideoOnlyMediaSource(
                     videoUri = targetVideoUri,
-                    referer = source.referer.takeIf { cachedVideoUri == null }
+                    referer = source.referer.takeIf { it.isNotBlank() }
                 )
                 clearVideoPlaybackState(resetFullscreen = false)
                 currentVideoSource = source
@@ -1521,7 +1549,7 @@ fun MusicApp(
                 videoPlayer.setMediaSource(videoOnlyMediaSource)
                 pendingVideoInitialSync = true
                 videoPlayer.prepare()
-                videoPlayer.seekTo(initialPositionMs.coerceAtLeast(0L))
+                videoPlayer.seekTo(location.positionMillis)
                 applyPlaybackSpeedToVideoPlayer()
                 if (mediaPlayer.isPlaying) {
                     videoPlayer.play()
@@ -1536,6 +1564,7 @@ fun MusicApp(
                 resumePositionMs = initialPositionMs
                 playbackState = playbackState.copy(message = source.qualityLabel)
             }.onFailure {
+                if (requestToken != playbackRequestToken) return@onFailure
                 playbackState = playbackState.copy(message = it.message ?: "原视频解析失败")
                 resumePositionMs = initialPositionMs
                 progress = if (song.durationSeconds > 0) {
@@ -1581,13 +1610,15 @@ fun MusicApp(
         initialPositionMs: Long? = null,
         forceRefreshSource: Boolean = false,
         preservePreparedVideoState: Boolean = false,
-        desiredPlayerContentMode: PlayerContentMode = PlayerContentMode.ARTWORK
+        desiredPlayerContentMode: PlayerContentMode = PlayerContentMode.ARTWORK,
+        playWhenReady: Boolean = true
     ) {
         playbackRequestToken += 1
         runCatching {
             mediaPlayer.setOnPreparedListener(null)
             mediaPlayer.setOnCompletionListener(null)
             mediaPlayer.setOnErrorListener(null)
+            mediaPlayer.setOnSeekCompleteListener(null)
             mediaPlayer.reset()
         }
         playerContentMode = desiredPlayerContentMode
@@ -1600,6 +1631,10 @@ fun MusicApp(
         val requestToken = playbackRequestToken
         currentSongId = song.id
         currentSongSnapshot = song
+        currentPlaybackTimeline = currentPlaybackTimeline?.takeIf { it.bvid == song.streamInfo?.bvid }
+        currentPlaybackPart = null
+        pendingAudioSeekMs = null
+        resumePositionMs = initialPositionMs
         progress = if (initialPositionMs != null && song.durationSeconds > 0) {
             (initialPositionMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
         } else {
@@ -1619,33 +1654,59 @@ fun MusicApp(
                 if (forceRefreshSource) {
                     BiliIntegration.invalidatePlayableCaches(streamInfo)
                 }
+                val storedTimeline = parsePlaybackTimeline(
+                    preferences.getString(PlaybackTimelinePreferencePrefix + streamInfo.bvid, null)
+                )?.takeIf { it.bvid == streamInfo.bvid && it.parts.all { part -> part.cid > 0L } }
+                val timeline = currentPlaybackTimeline?.takeIf {
+                    it.bvid == streamInfo.bvid && it.parts.all { part -> part.cid > 0L }
+                }
+                    ?: storedTimeline
+                    ?: runCatching { BiliIntegration.getPlaybackTimeline(streamInfo) }.getOrElse { error ->
+                        val cachedUri = MediaCacheManager.cachedAudioUri(context, song.stableKey, preferredAudioQualityKey)
+                        if (cachedUri == null || song.durationSeconds <= 0) throw error
+                        PlaybackTimeline(streamInfo.bvid, listOf(
+                            PlaybackPart(streamInfo.cid ?: 0L, song.title, 0L, song.durationSeconds * 1000L)
+                        ))
+                    }
+                val location = timeline.locate(initialPositionMs ?: 0L)
+                val resolvedStreamInfo = streamInfo.copy(cid = location.part.cid)
+                val cacheKey = timeline.cacheKey(song.stableKey, location.part)
                 val cachedAudioUri = MediaCacheManager.cachedAudioUri(
                     context = context,
-                    songKey = song.stableKey,
+                    songKey = cacheKey,
                     preferredQualityKey = preferredAudioQualityKey
                 )
-                val cachedEntry = MediaCacheManager.cachedEntry(context, song.stableKey)
+                val cachedEntry = MediaCacheManager.cachedEntry(context, cacheKey)
                 val source = if (cachedAudioUri != null) {
                     BiliPlayableSource(
                         audioUrl = cachedAudioUri.toString(),
-                        durationMillis = song.durationSeconds * 1000L,
+                        durationMillis = location.part.durationMillis,
                         referer = "",
                         qualityLabel = cachedEntry?.audioQualityLabel ?: "本地缓存",
                         qualityKey = cachedEntry?.audioQualityKey
                     )
                 } else {
                     BiliIntegration.resolvePlayableSource(
-                        streamInfo,
+                        resolvedStreamInfo,
                         preferredQualityKey = preferredAudioQualityKey
                     )
                 }
                 if (requestToken != playbackRequestToken || currentSongSnapshot?.isSameMedia(song) != true) {
                     return@launch
                 }
+                currentPlaybackTimeline = timeline
+                currentPlaybackPart = location.part
+                if (timeline.parts.all { it.cid > 0L }) {
+                    preferences.edit().putString(
+                        PlaybackTimelinePreferencePrefix + streamInfo.bvid,
+                        serializePlaybackTimeline(timeline)
+                    ).apply()
+                }
                 mediaPlayer.reset()
                 mediaPlayer.setOnPreparedListener(null)
                 mediaPlayer.setOnCompletionListener(null)
                 mediaPlayer.setOnErrorListener(null)
+                mediaPlayer.setOnSeekCompleteListener(null)
                 mediaPlayer.setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -1670,18 +1731,29 @@ fun MusicApp(
                         return@setOnPreparedListener
                     }
                     isResolvedPlayerPrepared = true
-                    initialPositionMs?.takeIf { it > 0L }?.let { player.seekTo(it.toInt()) }
+                    if (location.positionMillis > 0L) {
+                        pendingAudioSeekMs = initialPositionMs
+                        val durationMs = player.duration.toLong().takeIf { it > 0L }
+                            ?: location.part.durationMillis
+                        player.seekTo(
+                            location.positionMillis.coerceAtMost((durationMs - 1L).coerceAtLeast(0L)),
+                            MediaPlayer.SEEK_CLOSEST
+                        )
+                    }
                     applyPlaybackSpeedToAudioPlayer()
-                    player.start()
+                    if (playWhenReady) player.start() else player.pause()
                     resumePositionMs = null
-                    isPlaying = true
+                    isPlaying = playWhenReady
+                    if (playerContentMode == PlayerContentMode.VIDEO && currentVideoSource == null) {
+                        enterVideoMode(song)
+                    }
                     if (playerContentMode == PlayerContentMode.VIDEO && currentVideoSource != null) {
                         // 视频有时会比音频更早 ready，这里补一枪把新歌视频带起来，避免停在首帧。
                         if (isVideoPlayerPrepared) {
-                            syncVideoPlaybackWithAudio(shouldPlay = true)
+                            syncVideoPlaybackWithAudio(shouldPlay = playWhenReady)
                         } else {
                             pendingVideoInitialSync = true
-                            runCatching { videoPlayer.play() }
+                            if (playWhenReady) runCatching { videoPlayer.play() }
                         }
                     }
                     playbackState = PlaybackUiState(
@@ -1689,7 +1761,7 @@ fun MusicApp(
                         currentAudioQualityLabel = source.qualityLabel
                     )
                     requestPlaybackSessionSync()
-                    cacheSongMediaInBackground(song, source)
+                    cacheSongMediaInBackground(song, source, resolvedStreamInfo, cacheKey)
                     if (activeQueue.size > 1) {
                         val currentIndex = activeQueue.indexOfFirst { it.isSameMedia(song) }.coerceAtLeast(0)
                         val nextCandidate = activeQueue[(currentIndex + 1) % activeQueue.size]
@@ -1705,7 +1777,9 @@ fun MusicApp(
                 }
                 mediaPlayer.setOnErrorListener { _, _, _ ->
                     if (requestToken != playbackRequestToken) return@setOnErrorListener true
-                    val retryPositionMs = runCatching { mediaPlayer.currentPosition.toLong() }
+                    val retryPositionMs = pendingAudioSeekMs ?: runCatching {
+                        mediaPlayer.currentPosition.toLong() + location.part.startMillis
+                    }
                         .getOrNull()
                         ?: initialPositionMs
                     isResolvedPlayerPrepared = false
@@ -1716,7 +1790,9 @@ fun MusicApp(
                         startResolvedPlayback(
                             song = song,
                             initialPositionMs = retryPositionMs,
-                            forceRefreshSource = true
+                            forceRefreshSource = true,
+                            desiredPlayerContentMode = desiredPlayerContentMode,
+                            playWhenReady = playWhenReady
                         )
                     } else {
                         abandonPlaybackAudioFocus()
@@ -1724,7 +1800,19 @@ fun MusicApp(
                     }
                     true
                 }
+                mediaPlayer.setOnSeekCompleteListener {
+                    if (requestToken != playbackRequestToken) return@setOnSeekCompleteListener
+                    pendingAudioSeekMs = null
+                    if (currentVideoSource != null && isVideoPlayerPrepared) {
+                        syncVideoPlaybackWithAudio(forceSeek = true)
+                    }
+                    requestPlaybackSessionSync()
+                }
                 mediaPlayer.setOnCompletionListener {
+                    if (requestToken != playbackRequestToken ||
+                        currentSongSnapshot?.isSameMedia(song) != true ||
+                        pendingAudioSeekMs != null
+                    ) return@setOnCompletionListener
                     handlePlaybackCompletion?.invoke()
                 }
                 mediaPlayer.prepareAsync()
@@ -1735,7 +1823,9 @@ fun MusicApp(
                     startResolvedPlayback(
                         song = song,
                         initialPositionMs = initialPositionMs,
-                        forceRefreshSource = true
+                        forceRefreshSource = true,
+                        desiredPlayerContentMode = desiredPlayerContentMode,
+                        playWhenReady = playWhenReady
                     )
                     return@onFailure
                 }
@@ -1889,101 +1979,58 @@ fun MusicApp(
         }
     }
 
-    // 更新当前歌曲的播放进度。
-    fun seekSong(song: Song, value: Float) {
+    fun seekToPosition(song: Song, positionMs: Long, resumePlayback: Boolean = false) {
+        val timeline = currentPlaybackTimeline?.takeIf { it.bvid == song.streamInfo?.bvid }
+        val durationMs = timeline?.durationMillis ?: (song.durationSeconds * 1000L).coerceAtLeast(0L)
+        if (durationMs <= 0L) return
+        val clampedPositionMs = positionMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
+        val progressValue = (clampedPositionMs.toDouble() / durationMs).toFloat().coerceIn(0f, 1f)
         if (song.streamInfo != null) {
-            runCatching {
-                val duration = if (isResolvedPlayerPrepared) mediaPlayer.duration else song.durationSeconds * 1000
-                if (duration > 0) {
-                    val target = (duration * value.coerceIn(0f, 1f)).toInt()
-                    if (currentSongSnapshot?.isSameMedia(song) != true) {
-                        currentSongId = song.id
-                        currentSongSnapshot = song
-                        startResolvedPlayback(song, initialPositionMs = target.toLong())
-                    } else if (isResolvedPlayerPrepared) {
-                        mediaPlayer.seekTo(target)
-                        if (currentVideoSource != null && isVideoPlayerPrepared) {
-                            syncVideoPlaybackWithAudio(forceSeek = true)
-                        }
-                        progress = value.coerceIn(0f, 1f)
-                        resumePositionMs = target.toLong()
-                        requestPlaybackSessionSync()
-                    } else {
-                        startResolvedPlayback(song, initialPositionMs = target.toLong())
-                    }
-                }
+            val location = timeline?.locate(clampedPositionMs)
+            val shouldPlay = resumePlayback || isPlaying
+            if (currentSongSnapshot?.isSameMedia(song) != true ||
+                !isResolvedPlayerPrepared ||
+                location == null ||
+                currentPlaybackPart?.cid != location.part.cid
+            ) {
+                startResolvedPlayback(
+                    song,
+                    initialPositionMs = clampedPositionMs,
+                    desiredPlayerContentMode = playerContentMode,
+                    playWhenReady = shouldPlay
+                )
+                return
             }
-        } else {
-            seekMock(value)
-        }
-    }
-
-    // 跳转到指定章节起点，并在必要时恢复真实播放。
-    fun jumpToChapter(song: Song, chapter: BiliChapter) {
-        val targetMs = chapter.startMillis.coerceAtLeast(0L)
-        if (song.streamInfo == null) return
-        if (currentSongId != song.id) {
-            currentSongId = song.id
-            currentSongSnapshot = song
-            startResolvedPlayback(song, initialPositionMs = targetMs)
-            return
-        }
-        if (isResolvedPlayerPrepared) {
             runCatching {
-                mediaPlayer.seekTo(targetMs.toInt())
-                if (currentVideoSource != null && isVideoPlayerPrepared) {
-                    syncVideoPlaybackWithAudio(forceSeek = true)
+                if (resumePlayback && !mediaPlayer.isPlaying && !requestPlaybackAudioFocus()) {
+                    playbackState = PlaybackUiState(message = "当前无法获取音频焦点")
+                    return
                 }
-                progress = if (song.durationSeconds > 0) {
-                    (targetMs.toFloat() / (song.durationSeconds * 1000f)).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                if (!mediaPlayer.isPlaying) {
-                    if (!requestPlaybackAudioFocus()) {
-                        playbackState = PlaybackUiState(message = "当前无法获取音频焦点")
-                        return
-                    }
+                val partDurationMs = mediaPlayer.duration.toLong().takeIf { it > 0L }
+                    ?: location.part.durationMillis
+                pendingAudioSeekMs = clampedPositionMs
+                mediaPlayer.seekTo(
+                    location.positionMillis.coerceAtMost((partDurationMs - 1L).coerceAtLeast(0L)),
+                    MediaPlayer.SEEK_CLOSEST
+                )
+                if (resumePlayback) {
                     mediaPlayer.start()
                     isPlaying = true
                 }
-                resumePositionMs = targetMs
-                playbackState = PlaybackUiState(message = "已切换到章节：${chapter.title}")
+                if (currentVideoSource != null && isVideoPlayerPrepared) {
+                    videoPlayer.seekTo(location.positionMillis)
+                }
+                progress = progressValue
+                resumePositionMs = clampedPositionMs
                 requestPlaybackSessionSync()
             }.onFailure {
-                startResolvedPlayback(song, initialPositionMs = targetMs, forceRefreshSource = true)
-            }
-        } else {
-            startResolvedPlayback(song, initialPositionMs = targetMs)
-        }
-    }
-
-    fun seekToPosition(song: Song, positionMs: Long) {
-        val durationMs = (song.durationSeconds * 1000L).coerceAtLeast(0L)
-        if (durationMs <= 0L) return
-        val clampedPositionMs = positionMs.coerceIn(0L, durationMs)
-        val progressValue = (clampedPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-        if (song.streamInfo != null) {
-            if (currentSongSnapshot?.isSameMedia(song) != true) {
-                currentSongId = song.id
-                currentSongSnapshot = song
-                startResolvedPlayback(song, initialPositionMs = clampedPositionMs)
-                return
-            }
-            if (isResolvedPlayerPrepared) {
-                runCatching {
-                    mediaPlayer.seekTo(clampedPositionMs.toInt())
-                    if (currentVideoSource != null && isVideoPlayerPrepared) {
-                        syncVideoPlaybackWithAudio(forceSeek = true)
-                    }
-                    progress = progressValue
-                    resumePositionMs = clampedPositionMs
-                    requestPlaybackSessionSync()
-                }.onFailure {
-                    startResolvedPlayback(song, initialPositionMs = clampedPositionMs, forceRefreshSource = true)
-                }
-            } else {
-                startResolvedPlayback(song, initialPositionMs = clampedPositionMs)
+                startResolvedPlayback(
+                    song,
+                    initialPositionMs = clampedPositionMs,
+                    forceRefreshSource = true,
+                    desiredPlayerContentMode = playerContentMode,
+                    playWhenReady = shouldPlay
+                )
             }
         } else {
             progress = progressValue
@@ -1993,6 +2040,23 @@ fun MusicApp(
             }
             requestPlaybackSessionSync()
         }
+    }
+
+    // 更新当前歌曲的播放进度。
+    fun seekSong(song: Song, value: Float) {
+        if (song.streamInfo == null) {
+            seekMock(value)
+            return
+        }
+        val durationMs = currentPlaybackTimeline?.takeIf { it.bvid == song.streamInfo.bvid }
+            ?.durationMillis ?: song.durationSeconds * 1000L
+        seekToPosition(song, (durationMs * value.coerceIn(0f, 1f).toDouble()).toLong())
+    }
+
+    // 跳转到指定章节起点，并在必要时恢复真实播放。
+    fun jumpToChapter(song: Song, chapter: BiliChapter) {
+        if (song.streamInfo == null) return
+        seekToPosition(song, chapter.startMillis, resumePlayback = true)
     }
 
     // 根据播放模式计算下一首要播放的歌曲。
@@ -2039,7 +2103,14 @@ fun MusicApp(
 
     handlePlaybackCompletion = {
         val current = currentSongSnapshot
-        if (current == null) {
+        val nextPart = currentPlaybackPart?.let { part -> currentPlaybackTimeline?.nextPart(part.cid) }
+        if (current != null && nextPart != null) {
+            startResolvedPlayback(
+                current,
+                initialPositionMs = nextPart.startMillis,
+                desiredPlayerContentMode = playerContentMode
+            )
+        } else if (current == null) {
             isResolvedPlayerPrepared = false
             isPlaying = false
             progress = 1f
@@ -2725,11 +2796,6 @@ fun MusicApp(
                         requestPlaybackSessionSync()
                     }
 
-                    Player.STATE_ENDED -> {
-                        if (!mediaPlayer.isPlaying) {
-                            handlePlaybackCompletion?.invoke()
-                        }
-                    }
                 }
             }
 
@@ -2747,7 +2813,9 @@ fun MusicApp(
             override fun onPlayerError(error: PlaybackException) {
                 if (playerContentMode != PlayerContentMode.VIDEO) return
                 val song = currentSongSnapshot
-                val fallbackPositionMs = runCatching { videoPlayer.currentPosition }
+                val fallbackPositionMs = runCatching {
+                    videoPlayer.currentPosition + (currentPlaybackPart?.startMillis ?: 0L)
+                }
                     .getOrElse { resumePositionMs ?: 0L }
                 exitVideoMode()
                 playbackState = PlaybackUiState(message = error.message ?: "原视频播放失败")
@@ -2837,6 +2905,7 @@ fun MusicApp(
                 }
             )
             if (!isAppInForeground && !isPlaying) continue
+            if (pendingAudioSeekMs != null) continue
             if (
                 currentSongSnapshot?.streamInfo != null &&
                 playbackState.isBuffering &&
@@ -2846,13 +2915,29 @@ fun MusicApp(
                 continue
             }
             if (playerContentMode == PlayerContentMode.VIDEO && isResolvedPlayerPrepared) {
-                val duration = mediaPlayer.duration.takeIf { it > 0 } ?: continue
-                progress = (mediaPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                val song = currentSongSnapshot ?: continue
+                val durationMs = currentPlaybackTimeline?.durationMillis ?: song.durationSeconds
+                    .toLong()
+                    .takeIf { it > 0L }
+                    ?.times(1000L)
+                    ?: mediaPlayer.duration.toLong().takeIf { it > 0L }
+                    ?: continue
+                progress = ((mediaPlayer.currentPosition.toDouble() + (currentPlaybackPart?.startMillis ?: 0L)) / durationMs.toDouble())
+                    .toFloat()
+                    .coerceIn(0f, 1f)
                 isPlaying = mediaPlayer.isPlaying
                 if (playbackState.isBuffering && isVideoPlayerPrepared) playbackState = PlaybackUiState()
             } else if (mediaPlayer.isPlaying) {
-                val duration = mediaPlayer.duration.takeIf { it > 0 } ?: continue
-                progress = (mediaPlayer.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                val song = currentSongSnapshot ?: continue
+                val durationMs = currentPlaybackTimeline?.durationMillis ?: song.durationSeconds
+                    .toLong()
+                    .takeIf { it > 0L }
+                    ?.times(1000L)
+                    ?: mediaPlayer.duration.toLong().takeIf { it > 0L }
+                    ?: continue
+                progress = ((mediaPlayer.currentPosition.toDouble() + (currentPlaybackPart?.startMillis ?: 0L)) / durationMs.toDouble())
+                    .toFloat()
+                    .coerceIn(0f, 1f)
                 isPlaying = true
                 if (playbackState.isBuffering) playbackState = PlaybackUiState()
             } else if (currentSong?.streamInfo == null && isPlaying) {
@@ -3062,13 +3147,7 @@ fun MusicApp(
         if (song == null) {
             context.stopService(Intent(context, PlaybackControlService::class.java))
         } else {
-            val currentPosition = if (playerContentMode == PlayerContentMode.VIDEO) {
-                runCatching { videoPlayer.currentPosition }
-                    .getOrElse { (song.durationSeconds * 1000L * progress.coerceIn(0f, 1f)).toLong() }
-            } else {
-                runCatching { mediaPlayer.currentPosition.toLong() }
-                    .getOrElse { (song.durationSeconds * 1000L * progress.coerceIn(0f, 1f)).toLong() }
-            }
+            val currentPosition = currentPlaybackPositionMs(song)
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, PlaybackControlService::class.java).apply {

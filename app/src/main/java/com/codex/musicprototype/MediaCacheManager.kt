@@ -136,12 +136,13 @@ object MediaCacheManager {
     suspend fun cacheAudio(
         context: Context,
         song: Song,
-        source: BiliPlayableSource
+        source: BiliPlayableSource,
+        songKey: String = song.stableKey
     ): Boolean = withContext(Dispatchers.IO) {
         downloadMutex.withLock {
             val existing = metadataMutex.withLock {
                 loadEntriesLocked(context).firstOrNull {
-                    it.songKey == song.stableKey &&
+                    it.songKey == songKey &&
                         !it.audioFileName.isNullOrBlank() &&
                         it.audioQualityKey == source.qualityKey
                 }
@@ -152,7 +153,7 @@ object MediaCacheManager {
             }
 
             val fileName = buildString {
-                append(sanitize(song.stableKey))
+                append(sanitize(songKey))
                 append("_")
                 append(sanitize(source.qualityKey ?: "audio"))
                 append(".audio")
@@ -167,9 +168,9 @@ object MediaCacheManager {
             )
             metadataMutex.withLock {
                 val currentEntries = loadEntriesLocked(context).toMutableList()
-                val currentEntry = currentEntries.firstOrNull { it.songKey == song.stableKey }
+                val currentEntry = currentEntries.firstOrNull { it.songKey == songKey }
                 val updatedEntry = (currentEntry ?: CachedMediaEntry(
-                    songKey = song.stableKey,
+                    songKey = songKey,
                     title = song.title,
                     artist = song.artist
                 )).copy(
@@ -181,7 +182,7 @@ object MediaCacheManager {
                     audioBytes = targetFile.length().coerceAtLeast(0L),
                     updatedAtMillis = System.currentTimeMillis()
                 )
-                currentEntries.removeAll { it.songKey == song.stableKey }
+                currentEntries.removeAll { it.songKey == songKey }
                 currentEntries += updatedEntry
                 saveEntriesLocked(context, currentEntries)
             }
@@ -192,12 +193,13 @@ object MediaCacheManager {
     suspend fun cacheVideo(
         context: Context,
         song: Song,
-        source: BiliPlayableMediaSource
+        source: BiliPlayableMediaSource,
+        songKey: String = song.stableKey
     ): Boolean = withContext(Dispatchers.IO) {
         downloadMutex.withLock {
             val existing = metadataMutex.withLock {
                 loadEntriesLocked(context).firstOrNull {
-                    it.songKey == song.stableKey && !it.videoFileName.isNullOrBlank()
+                    it.songKey == songKey && !it.videoFileName.isNullOrBlank()
                 }
             }
             if (existing != null) {
@@ -205,7 +207,7 @@ object MediaCacheManager {
                 if (existingFile.exists()) return@withLock true
             }
 
-            val fileName = "${sanitize(song.stableKey)}.video"
+            val fileName = "${sanitize(songKey)}.video"
             val targetFile = File(videoDir(context), fileName)
             val tempFile = File(videoDir(context), "$fileName.part")
             downloadToFile(
@@ -216,9 +218,9 @@ object MediaCacheManager {
             )
             metadataMutex.withLock {
                 val currentEntries = loadEntriesLocked(context).toMutableList()
-                val currentEntry = currentEntries.firstOrNull { it.songKey == song.stableKey }
+                val currentEntry = currentEntries.firstOrNull { it.songKey == songKey }
                 val updatedEntry = (currentEntry ?: CachedMediaEntry(
-                    songKey = song.stableKey,
+                    songKey = songKey,
                     title = song.title,
                     artist = song.artist
                 )).copy(
@@ -228,7 +230,7 @@ object MediaCacheManager {
                     videoBytes = targetFile.length().coerceAtLeast(0L),
                     updatedAtMillis = System.currentTimeMillis()
                 )
-                currentEntries.removeAll { it.songKey == song.stableKey }
+                currentEntries.removeAll { it.songKey == songKey }
                 currentEntries += updatedEntry
                 saveEntriesLocked(context, currentEntries)
             }

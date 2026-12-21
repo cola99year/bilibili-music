@@ -9,6 +9,40 @@ internal const val PlaybackSessionSongPreferenceKey = "playback_session_song"
 internal const val PlaybackSessionQueuePreferenceKey = "playback_session_queue"
 internal const val PlaybackSessionSourcePreferenceKey = "playback_session_source"
 internal const val PlaybackSessionProgressPreferenceKey = "playback_session_progress"
+internal const val PlaybackTimelinePreferencePrefix = "playback_timeline_"
+
+internal fun serializePlaybackTimeline(timeline: PlaybackTimeline): String = JSONObject().apply {
+    put("bvid", timeline.bvid)
+    put("parts", JSONArray().apply {
+        timeline.parts.forEach { part ->
+            put(JSONObject().apply {
+                put("cid", part.cid)
+                put("title", part.title)
+                put("startMillis", part.startMillis)
+                put("durationMillis", part.durationMillis)
+            })
+        }
+    })
+}.toString()
+
+internal fun parsePlaybackTimeline(raw: String?): PlaybackTimeline? = runCatching {
+    val json = JSONObject(raw ?: return null)
+    val bvid = json.getString("bvid")
+    val array = json.getJSONArray("parts")
+    var startMillis = 0L
+    val parts = buildList {
+        for (index in 0 until array.length()) {
+            val item = array.getJSONObject(index)
+            val duration = item.getLong("durationMillis")
+            require(duration > 0L)
+            add(PlaybackPart(item.getLong("cid"), item.getString("title"), startMillis, duration))
+            startMillis += duration
+        }
+    }
+    require(parts.isNotEmpty())
+    PlaybackTimeline(bvid, parts)
+}.getOrNull()
+
 internal const val PlaybackSessionWasPlayingPreferenceKey = "playback_session_was_playing"
 internal const val PlaybackSessionFavoritePreferenceKey = "playback_session_favorite"
 internal const val PlaybackModePreferenceKey = "playback_mode"

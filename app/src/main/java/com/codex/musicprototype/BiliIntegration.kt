@@ -186,6 +186,7 @@ object BiliIntegration {
     private val playableMediaSourceCache = linkedMapOf<String, CachedPlayableMediaEntry>()
     private val playableOptionsCache = linkedMapOf<String, List<BiliAudioQualityOption>>()
     private val chapterCache = linkedMapOf<String, List<BiliChapter>>()
+    private val playbackTimelineCache = linkedMapOf<String, PlaybackTimeline>()
     private val playableSourceInFlight = linkedMapOf<String, CompletableDeferred<BiliPlayableSource>>()
     private val playableMediaSourceInFlight = linkedMapOf<String, CompletableDeferred<BiliPlayableMediaSource>>()
     private val playableSourceLock = Any()
@@ -622,7 +623,51 @@ object BiliIntegration {
         runCatching { resolvePlayableMediaSource(streamInfo, preferredQualityKey = preferredQualityKey) }
     }
 
+    suspend fun getPlaybackTimeline(streamInfo: BiliStreamInfo): PlaybackTimeline = withContext(Dispatchers.IO) {
+        val timeline = synchronized(playbackTimelineCache) { playbackTimelineCache[streamInfo.bvid] }
+            ?: run {
+                val response = getJson(
+                    url = "https://api.bilibili.com/x/web-interface/view?bvid=${streamInfo.bvid}",
+                    referer = "https://www.bilibili.com/video/${streamInfo.bvid}"
+                )
+                val pages = requireData(response).optJSONArray("pages") ?: error("未找到视频分P信息")
+                var startMillis = 0L
+                val parts = buildList {
+                    for (index in 0 until pages.length()) {
+                        val page = pages.optJSONObject(index) ?: continue
+                        val cid = page.optLong("cid").takeIf { it > 0L } ?: continue
+                        val durationMillis = page.optLong("duration").takeIf { it > 0L }
+                            ?.times(1000L) ?: continue
+                        add(PlaybackPart(cid, page.optString("part"), startMillis, durationMillis))
+                        startMillis += durationMillis
+                    }
+                }
+                if (parts.isEmpty()) error("未找到可播放分P")
+                PlaybackTimeline(streamInfo.bvid, parts).also { loaded ->
+                    synchronized(playbackTimelineCache) {
+                        if (playbackTimelineCache.size >= 64) {
+                            playbackTimelineCache.keys.firstOrNull()?.let(playbackTimelineCache::remove)
+                        }
+                        playbackTimelineCache[streamInfo.bvid] = loaded
+                    }
+                }
+            }
+        if (streamInfo.cid == null) {
+            timeline
+        } else {
+            val part = timeline.parts.firstOrNull { it.cid == streamInfo.cid }
+                ?: error("未找到指定分P")
+            PlaybackTimeline(timeline.bvid, listOf(part.copy(startMillis = 0L)))
+        }
+    }
+
     suspend fun getChapters(streamInfo: BiliStreamInfo): List<BiliChapter> = withContext(Dispatchers.IO) {
+        val timeline = getPlaybackTimeline(streamInfo)
+        if (timeline.parts.size > 1) {
+            return@withContext timeline.parts.map { part ->
+                BiliChapter(part.title, part.startMillis, part.endMillis)
+            }
+        }
         val cid = streamInfo.cid ?: resolveCid(streamInfo.bvid)
         val cacheKey = "${streamInfo.bvid}:$cid"
         chapterCache[cacheKey]?.let { return@withContext it }

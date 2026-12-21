@@ -745,11 +745,16 @@ private fun PlayerProgressSection(
     onProgressChange: (Float) -> Unit
 ) {
     val progress by progressState
+    var draggedProgress by remember { mutableStateOf<Float?>(null) }
     Box(modifier = Modifier.fillMaxWidth()) {
         val progressInteractionSource = remember { MutableInteractionSource() }
         Slider(
-            value = progress.coerceIn(0f, 1f),
-            onValueChange = onProgressChange,
+            value = (draggedProgress ?: progress).coerceIn(0f, 1f),
+            onValueChange = { draggedProgress = it },
+            onValueChangeFinished = {
+                draggedProgress?.let(onProgressChange)
+                draggedProgress = null
+            },
             modifier = Modifier.fillMaxWidth(),
             interactionSource = progressInteractionSource,
             thumb = {
@@ -776,7 +781,7 @@ private fun PlayerProgressSection(
     }
     PlayerProgressTimeRow(
         durationSeconds = durationSeconds,
-        progressState = progressState,
+        progressState = rememberUpdatedState(draggedProgress ?: progress),
         progressTimeColor = progressTimeColor
     )
 }
@@ -1418,6 +1423,7 @@ private fun FullscreenVideoOverlay(
     }
     val isPlaying by isPlayingState
     val progress by progressState
+    var draggedProgress by remember { mutableStateOf<Float?>(null) }
     val controlsAlpha = if (
         state == FullscreenVideoOverlayState.FULLSCREEN && controlsVisible
     ) {
@@ -1465,7 +1471,7 @@ private fun FullscreenVideoOverlay(
             null
         }
     }
-    val elapsedSeconds = (durationSeconds * progress.coerceIn(0f, 1f)).toInt()
+    val elapsedSeconds = (durationSeconds * (draggedProgress ?: progress).coerceIn(0f, 1f)).toInt()
     val toggleControlsInteractionSource = remember { MutableInteractionSource() }
     DisposableEffect(state, activity, originalWindowBrightness) {
         onDispose {
@@ -1596,8 +1602,12 @@ private fun FullscreenVideoOverlay(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Slider(
-                    value = progress.coerceIn(0f, 1f),
-                    onValueChange = onSeekToProgress,
+                    value = (draggedProgress ?: progress).coerceIn(0f, 1f),
+                    onValueChange = { draggedProgress = it },
+                    onValueChangeFinished = {
+                        draggedProgress?.let(onSeekToProgress)
+                        draggedProgress = null
+                    },
                     enabled = controlsVisible && state == FullscreenVideoOverlayState.FULLSCREEN,
                     colors = SliderDefaults.colors(
                         thumbColor = Color.White,
