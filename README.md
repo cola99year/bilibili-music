@@ -10,6 +10,12 @@
 
 </div>
 
+## 下载使用
+
+**[下载最新正式版 APK](https://github.com/cola99year/bilibili-music/releases/latest/download/app-release.apk)** · [查看版本与更新说明](https://github.com/cola99year/bilibili-music/releases/latest)
+
+适用于 Android 8.0 及以上。手机下载后打开 APK 安装即可；首次安装可能需要允许当前浏览器或文件管理器安装应用。正式版使用固定签名，可覆盖安装同签名的旧版本。
+
 ## 听音乐，也看现场
 
 <table>
